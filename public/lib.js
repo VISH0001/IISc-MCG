@@ -47,13 +47,13 @@ const MCG = (() => {
   // Header menu. Once logged in, it lists your dashboard sections directly, then Log out.
   function initMenu() {
     const menu = document.querySelector('details.menu');
-    if (!menu) return;
+    if (!menu) return Promise.resolve(null);
     document.addEventListener('click', (e) => { if (menu.open && !menu.contains(e.target)) menu.open = false; });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary').focus(); } });
-    api('/api/me').then((r) => {
-      if (!r.user) return;
+    return api('/api/me').then((r) => {
+      if (!r.user) return null;
       const login = menu.querySelector('[data-login]'), list = TABS[r.user.role] || [];
-      if (!login) return;
+      if (!login) return r.user;
       login.insertAdjacentHTML('beforebegin', `<div class="menu-sep" role="separator"></div><p class="menu-who">${esc(r.user.role === 'captain' && r.user.team ? r.user.team : r.user.name || r.user.username)}</p>`
         + list.map(([k, label]) => `<a href="/dashboard#${k}">${esc(label)}</a>`).join('')
         + '<button type="button" class="menu-out">Log out</button>');
@@ -63,7 +63,8 @@ const MCG = (() => {
         try { await api('/api/logout', { method: 'POST' }); } catch {}
         location.reload();
       });
-    }).catch(() => {});
+      return r.user;
+    }).catch(() => null);
   }
 
   // One-line message at the bottom of the screen.

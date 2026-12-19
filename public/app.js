@@ -51,10 +51,11 @@ const VENUE = {
     $('summary').textContent = !day.slots.length ? '' : state.date < td
       ? `${booked} of ${day.slots.length} slots were booked`
       : `${open} of ${day.slots.length} slots have space`;
-    const line = bookingLine(data.booking);
-    $('status').innerHTML = esc(line) + (data.booking.state === 'scheduled' ? '<span class="countdown" id="countdown"></span>' : '');
+    // Logged-in users see the booking cycle in words; visitors only see the countdown while booking is about to open.
+    const waiting = data.booking.state === 'scheduled', line = state.user ? bookingLine(data.booking) : '';
+    $('status').innerHTML = esc(line) + (waiting ? `<span class="countdown${line ? '' : ' alone'}" id="countdown"></span>` : '');
     $('status').className = 'status ' + data.booking.state;
-    $('status').hidden = !line;
+    $('status').hidden = !line && !waiting;
     startCountdown();
     updateNav();
   }
@@ -99,7 +100,7 @@ const VENUE = {
     const tick = () => {
       const left = b.open_at - (Date.now() + offset), el = $('countdown');
       if (left <= 0) { clearInterval(timer); timer = null; if (el) el.textContent = 'Opening now…'; return setTimeout(load, 800); }
-      if (el) el.textContent = `Opens in ${MCG.leftText(left)}`;
+      if (el) el.textContent = `${state.user ? 'Opens' : 'Booking opens'} in ${MCG.leftText(left)}`;
     };
     tick(); timer = setInterval(tick, 1000);
   }
@@ -132,12 +133,9 @@ const VENUE = {
 
   document.title = `${VENUE.name} · Schedule`;
   $('venue').textContent = VENUE.name;
-  $('fvenue').textContent = VENUE.name;
   $('addr').textContent = VENUE.address;
-  const tel = VENUE.phone.replace(/[^\d+]/g, '');
-  $('fcontact').innerHTML = esc(VENUE.address) + (tel ? ` · <a href="tel:${esc(tel)}">${esc(VENUE.phone)}</a>` : '');
 
-  MCG.initMenu();
+  MCG.initMenu().then((user) => { state.user = user; render(); });
   load();
   // Keep the page fresh if it stays open (every 5 minutes, only while it is on screen).
   setInterval(() => { if (!document.hidden) load(); }, 5 * 60000);

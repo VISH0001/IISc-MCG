@@ -111,6 +111,7 @@ main.wrap { padding-top: 26px; padding-bottom: 40px; }
 .status.open { border-color: var(--ok); }
 .status.scheduled { border-color: #d4a017; }
 .countdown { display: block; margin-top: 4px; font: 700 26px/1.2 "Barlow Condensed", Barlow, sans-serif; font-variant-numeric: tabular-nums; color: var(--field); }
+.countdown.alone { margin-top: 0; font-size: 22px; }
 .login-btn { position: absolute; top: 18px; right: 16px; display: inline-flex; align-items: center; min-height: 44px; padding: 0 20px; border-radius: 999px; color: #fff; font-weight: 700; text-decoration: none; text-shadow: 0 1px 8px rgba(0,0,0,.4); background: linear-gradient(135deg, rgba(255,255,255,.2), rgba(255,255,255,.06)), rgba(14, 40, 70, .38); }
 .login-btn:hover { background-color: rgba(255,255,255,.18); }
 
