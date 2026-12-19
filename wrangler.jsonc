@@ -15,6 +15,8 @@
     { "binding": "DB", "database_name": "mcg-db" }
   ],
   "observability": { "enabled": true },
-  // Every 15 minutes: send squad reminders to captains' devices.
+  // Keep variables and secrets set in the Cloudflare dashboard (SMTP_USER, SMTP_PASS for email alerts) on every deploy.
+  "keep_vars": true,
+  // Every 15 minutes: match and squad reminders, and any alerts still waiting to go out (phone and email).
   "triggers": { "crons": ["*/15 * * * *"] }
 }

@@ -14,6 +14,7 @@
   const fields = (form) => Object.fromEntries(new FormData(form));
   const isOver = (date, start) => { const n = nowIST(); return date < n.date || (date === n.date && start <= n.hm); };
   const matchUrl = (date, start) => `/match?date=${encodeURIComponent(date)}&start=${encodeURIComponent(start)}`;
+  const stamp = (ms) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   const dayTime = (date, start, end) => `${fmtDay(date, { weekday: 'short', day: 'numeric', month: 'short' })}, ${range(start, end)}`;
   // Buttons for one of the captain's own bookings: Add / Edit / View squad, and Cancel slot while that is allowed.
   const squadLink = (b, now) => now < b.squad_deadline
@@ -43,7 +44,7 @@
   const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   const keyBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
   async function reminderCard() {
-    const head = '<h3 style="margin:0">Squad reminders on this device</h3>';
+    const head = '<h3 style="margin:0">Phone notifications on this device</h3>';
     if (!canPush()) {
       if (isIOS && !installed()) return `<div class="card stack-gap reminder-card">${head}
         <p style="margin:0">On an iPhone, reminders work once the site is on your Home Screen:</p>
@@ -56,9 +57,38 @@
     const on = !!(sub && st.this_device);
     if (Notification.permission === 'denied') return `<div class="card stack-gap reminder-card">${head}<p class="notice bad" style="margin:0">Notifications are blocked for this site. Allow them in your browser's site settings, then come back here.</p></div>`;
     return `<div class="card stack-gap reminder-card">${head}
-      <p style="margin:0">${on ? '<span class="badge ok">On</span> This device will get a notification 24 hours and 3 hours before any match where your squad is still missing.' : 'Get a notification on this phone or computer 24 hours and 3 hours before a match if your squad is still missing, even when the site is closed.'}</p>
-      <div class="team-tools">${on ? '<button class="btn" data-act="push-test" type="button">Send a test reminder</button><button class="btn danger" data-act="push-off" type="button">Turn off</button>' : '<button class="btn primary" data-act="push-on" type="button">Turn on reminders</button>'}</div>
-      ${st.devices && !on ? `<p class="hint" style="margin:0">Reminders are on for ${st.devices} other ${st.devices === 1 ? 'device' : 'devices'} of yours.</p>` : ''}</div>`;
+      <p style="margin:0">${on ? '<span class="badge ok">On</span> This device gets your alerts' : 'Get your alerts on this phone or computer, even when the site is closed'}: 24 hours and 12 hours before each match, when your squad is missing, when your match changes, and when a slot frees up.</p>
+      <div class="team-tools">${on ? '<button class="btn" data-act="push-test" type="button">Send a test notification</button><button class="btn danger" data-act="push-off" type="button">Turn off</button>' : '<button class="btn primary" data-act="push-on" type="button">Turn on notifications</button>'}</div>
+      ${st.devices && !on ? `<p class="hint" style="margin:0">Notifications are on for ${st.devices} other ${st.devices === 1 ? 'device' : 'devices'} of yours.</p>` : ''}</div>`;
+  }
+  // Email alerts: on/off for yourself. The CEO also sees whether the site can send email, with a test button.
+  async function emailCard() {
+    const a = await api('/api/alerts');
+    const mine = me.role === 'captain' ? `<div class="card stack-gap">
+        <h3 style="margin:0">Email alerts</h3>
+        ${!a.email_ready ? '<p class="hint" style="margin:0">Email alerts are not switched on for the site yet.</p>'
+          : !a.email ? '<p class="hint" style="margin:0">Add your email under Your details to get email alerts.</p>'
+          : `<p style="margin:0">${a.email_on ? '<span class="badge ok">On</span> ' : ''}The same alerts as the phone notifications, sent to <b>${esc(a.email)}</b>.</p>`}
+        ${a.email_ready && a.email ? `<label class="tick"><input type="checkbox" data-email-on${a.email_on ? ' checked' : ''}> Send me email alerts</label>` : ''}
+      </div>` : '';
+    if (me.role !== 'ceo') return mine;
+    const status = !a.email_ready
+      ? `<p class="notice wait" style="margin:0">Not set up yet. In Cloudflare, add two secrets to the <b>mcg</b> Worker: <b>SMTP_USER</b> (the Gmail address that sends the alerts) and <b>SMTP_PASS</b> (its 16-letter app password). Then come back and send a test email.</p>`
+      : `<p style="margin:0"><span class="badge ok">Set up</span> Alerts are sent from <b>${esc(a.sender)}</b>.${a.last_ok ? ` Last email sent ${esc(stamp(a.last_ok))}.` : ''}${a.waiting ? ` ${a.waiting} waiting to go out.` : ''}</p>
+         ${a.last_error ? `<p class="notice bad" style="margin:0">Last problem (${esc(stamp(a.last_error.at))}): ${esc(a.last_error.error)}</p>` : ''}
+         <div class="team-tools"><button class="btn" type="button" data-act="email-test">Send a test email to me</button></div>`;
+    return `<div class="card stack-gap"><h3 style="margin:0">Email sending (CEO)</h3>${status}</div>`;
+  }
+  function emailClick(e) {
+    const t = e.target.closest('[data-act="email-test"]');
+    if (t) { run(t, async () => { const r = await api('/api/alerts/test-email', { method: 'POST' }); toast(`Test email sent to ${r.to}`); refresh(); }); return true; }
+    return false;
+  }
+  function emailToggle(e) {
+    if (!e.target.matches('[data-email-on]')) return false;
+    const on = e.target.checked;
+    api('/api/alerts', { method: 'POST', body: { email_on: on } }).then(() => { toast(on ? 'Email alerts on' : 'Email alerts off'); refresh(); }).catch((x) => { toast(x.message, true); e.target.checked = !on; });
+    return true;
   }
   // Handles the reminder buttons. Returns true if the click was one of them.
   function pushClick(e) {
@@ -75,13 +105,13 @@
       try { if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }); }
       catch { if (sub) await sub.unsubscribe(); sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }); }
       await api('/api/push/subscribe', { method: 'POST', body: sub.toJSON() });
-      toast('Reminders are on for this device'); refresh();
+      toast('Notifications are on for this device'); refresh();
     });
     if (act === 'push-off') run(btn, async () => {
       const reg = await navigator.serviceWorker.getRegistration();
       const sub = reg && await reg.pushManager.getSubscription();
       if (sub) { await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); }
-      toast('Reminders are off for this device'); refresh();
+      toast('Notifications are off for this device'); refresh();
     });
     if (act === 'push-test') run(btn, async () => { await api('/api/push/test', { method: 'POST' }); toast('Test reminder sent. It should appear in a few seconds.'); });
     return true;
@@ -197,12 +227,13 @@
           <span class="match">${esc(b.team)} vs ${esc(b.opponent || 'Open (waiting for an opponent)')}</span>${squadLine}</div>
           <div class="acts">${squadLink(b, now)}${cancel}</div></li>`;
       }).join('');
-      const card = await reminderCard().catch(() => '');
+      const card = (await reminderCard().catch(() => '')) + (await emailCard().catch(() => ''));
       return `<h2>My bookings</h2><p class="hint">Your team's upcoming matches. Add your squad (at least ${min} players) before each match starts.</p>
-        ${squadBanner(r.bookings, min, now)}${card}<div style="height:16px"></div>
+        ${squadBanner(r.bookings, min, now)}<div class="stack-gap">${card}</div><div style="height:16px"></div>
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">You have no upcoming bookings. Go to <a href="#book">Book a slot</a>.</p>'}`;
     },
     bind() {
+      panel.onchange = (e) => { emailToggle(e); };
       panel.onclick = (e) => {
         if (pushClick(e)) return;
         cancelClick(e);
@@ -258,10 +289,12 @@
           <label class="f">New password<input name="next" type="password" autocomplete="new-password" minlength="4" required></label>
           <label class="f">New password again<input name="again" type="password" autocomplete="new-password" required></label>
           <button class="btn primary" type="submit">Change password</button>
-        </form>${me.role === 'captain' ? `<div style="max-width:640px;margin-top:16px">${await reminderCard().catch(() => '')}</div>` : ''}`;
+        </form>
+        <div class="stack-gap" style="max-width:640px;margin-top:16px">${me.role === 'captain' ? await reminderCard().catch(() => '') : ''}${await emailCard().catch(() => '')}</div>`;
     },
     bind() {
-      panel.onclick = (e) => { pushClick(e); };
+      panel.onclick = (e) => { if (!emailClick(e)) pushClick(e); };
+      panel.onchange = (e) => { emailToggle(e); };
       panel.onsubmit = (e) => {
         e.preventDefault();
         const form = e.target, btn = form.querySelector('button');
@@ -313,10 +346,11 @@
           <b>${esc(p.name)}${p.ban ? '<span class="badge">Banned</span>' : ''}</b>
           <span class="sub">${esc(p.department)}</span>
           <span class="sub" style="display:block"><a href="mailto:${esc(p.email)}">${esc(p.email)}</a> · <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
-          <span class="sub" style="display:block">${esc(MCG.designationName(p) || 'Designation not set')}${staff && p.id_number ? ` · ${p.id_type === 'sr' ? 'SR No.' : 'Membership No.'}: ${esc(p.id_number)}` : ''}${staff && p.added_by ? ` · registered by ${esc(p.added_by)}` : ''}</span>
+          <span class="sub" style="display:block">${esc(MCG.designationName(p) || 'Designation not set')}${staff && p.id_number ? ` · ${p.id_type === 'sr' ? 'SR No.' : 'Membership No.'}: ${esc(p.id_number)}` : ''}</span>
+          ${staff ? `<span class="sub" style="display:block">Added by ${esc(p.added_by || 'unknown')}${p.added_role ? ` (${esc(ROLE[p.added_role] || p.added_role)})` : ''}${p.created_at ? `, ${esc(stamp(p.created_at))}` : ''}${p.edits ? ` · edited ${p.edits} ${p.edits === 1 ? 'time' : 'times'}` : ''}</span>` : ''}
           <span class="sub" style="display:block">Matches this cycle: <b style="display:inline;font-size:inherit">${p.played}</b></span>
           ${p.ban ? `<span class="sub ban-line">${esc(banLine(p.ban))}</span>` : ''}</div>
-          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
+          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-hist">History</button><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
           <div class="p-form" style="flex:1 1 100%" hidden></div>` : ''}</li>`).join('')
         || `<li class="empty-note">${players.list.length ? 'No player matches your search.' : 'No players registered yet.'}</li>`;
       if (list.length > 300) panel.querySelector('[data-shown]').textContent += ' (showing the first 300: search to narrow down)';
@@ -340,6 +374,18 @@
         if (act === 'reg-close') { b.closest('[data-reg], .p-form').innerHTML = ''; return; }
         if (act === 'dept-del') {
           if (confirm(`Remove ${b.dataset.name} from the list? Players already registered keep it.`)) run(b, async () => { await api(`/api/departments/${b.dataset.id}`, { method: 'DELETE' }); toast('Department removed'); refresh(); });
+          return;
+        }
+        if (act === 'p-hist') {
+          const box = item.querySelector('.p-form');
+          if (!box.hidden && box.dataset.kind === act) { box.hidden = true; return; }
+          box.dataset.kind = act; box.hidden = false; box.innerHTML = '<p class="hint">Loading…</p>';
+          try {
+            const r = await api(`/api/players/${p.id}/history`);
+            box.innerHTML = `<div class="card"><h3 style="margin:0 0 8px">History of ${esc(p.name)}</h3><ul class="list log">${r.entries.map((h) => `<li class="log-row">
+              <time>${esc(stamp(h.at))}</time><span><b>${esc(h.who || 'unknown')}</b>${h.role ? ` <span class="role-tag">${esc(ROLE[h.role] || h.role)}</span>` : ''}</span>
+              <span class="what"><b>${esc(h.action)}</b>${h.changes.map((c) => `<br>${esc(c.field)}: ${esc(c.from || '(empty)')} → ${esc(c.to || '(empty)')}`).join('')}</span></li>`).join('')}</ul></div>`;
+          } catch (x) { box.innerHTML = `<p class="notice bad">${esc(x.message)}</p>`; }
           return;
         }
         if (act === 'p-edit' || act === 'p-ban') {
@@ -507,7 +553,16 @@
   let slotDay = 1;
   const slots = {
     async load() {
-      const { slots: all } = await api('/api/slots');
+      const { slots: all, dated } = await api('/api/slots');
+      const n = nowIST();
+      const datedItems = dated.map((s) => `<li class="item"><div class="main"><b>${esc(fmtDay(s.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))} · ${esc(range(s.start, s.end))}</b><span class="sub">${esc(s.label) || 'No name'}${s.booked ? ` · ${s.booked} ${s.booked === 1 ? 'team' : 'teams'} booked` : ''}</span></div>
+        <div class="acts"><button class="btn small" data-act="edit" type="button">Edit</button><button class="btn danger small" data-act="del-date" data-id="${s.id}" data-booked="${s.booked}" type="button">Delete</button></div>
+        <form class="grid-form" data-form="edit" data-id="${s.id}" style="flex:1 1 100%" hidden novalidate>
+          <label class="f">Slot name<input name="label" maxlength="40" value="${esc(s.label)}"></label>
+          <label class="f">Starts<input name="start" type="time" value="${esc(s.start)}" required></label>
+          <label class="f">Ends<input name="end" type="time" value="${esc(s.end === '24:00' ? '00:00' : s.end)}" required></label>
+          <button class="btn primary" type="submit">Save</button>
+        </form></li>`).join('');
       const count = (d) => all.filter((s) => s.weekday === d).length;
       const day = all.filter((s) => s.weekday === slotDay);
       const items = day.map((s) => `<li class="item"><div class="main"><b>${esc(range(s.start, s.end))}</b><span class="sub">${esc(s.label) || 'No name'}</span></div>
@@ -534,6 +589,19 @@
           <div><p class="hint" style="margin:0 0 6px">On these days <button class="btn small" type="button" data-act="all">Every day</button></p>${dayChecks('days', (d) => d === slotDay)}</div>
           <button class="btn primary" type="submit">Add slot</button>
         </form>
+        <h3 style="margin-top:28px">Slots for one date only</h3>
+        <p class="hint">Extra slots that happen once, on a date you pick, besides the weekly slots. They show on the schedule and can be booked like any other slot.</p>
+        ${datedItems ? `<ul class="list">${datedItems}</ul>` : '<p class="empty-note">No one-date slots coming up.</p>'}
+        <form class="card stack-gap" data-form="add-date" style="margin-top:16px" novalidate>
+          <h3 style="margin:0">Add a slot for one date</h3>
+          <div class="grid-form">
+            <label class="f">Date<input name="date" type="date" min="${esc(n.date)}" required></label>
+            <label class="f">Slot name (optional)<input name="label" maxlength="40" placeholder="Special match"></label>
+            <label class="f">Starts<input name="start" type="time" required></label>
+            <label class="f">Ends<input name="end" type="time" required></label>
+          </div>
+          <button class="btn primary" type="submit">Add slot for this date</button>
+        </form>
         ${count(slotDay) ? `<form class="card stack-gap" data-form="copy" style="margin-top:16px" novalidate>
           <h3 style="margin:0">Copy ${WEEKDAYS[slotDay]}'s slots to other days</h3>
           <p class="hint" style="margin:0">This replaces the slots on the days you choose.</p>
@@ -550,6 +618,8 @@
         if (e.target.closest('[data-act="all"]')) { panel.querySelectorAll('input[name="days"]').forEach((c) => (c.checked = true)); return; }
         const del = e.target.closest('[data-act="del"]');
         if (del && confirm('Delete this slot from today onwards? Past dates keep it, and bookings already made stay.')) run(del, async () => { await api(`/api/slots/${del.dataset.id}`, { method: 'DELETE' }); toast('Slot deleted'); refresh(); });
+        const dd = e.target.closest('[data-act="del-date"]');
+        if (dd && confirm(Number(dd.dataset.booked) ? 'Delete this one-date slot? The teams already booked keep their booking.' : 'Delete this one-date slot?')) run(dd, async () => { await api(`/api/slots/${dd.dataset.id}`, { method: 'DELETE' }); toast('Slot deleted'); refresh(); });
       };
       panel.onsubmit = (e) => {
         e.preventDefault();
@@ -559,6 +629,10 @@
         if (kind === 'add') {
           const weekdays = [...form.querySelectorAll('input[name="days"]:checked')].map((c) => Number(c.value));
           return run(btn, async () => { await api('/api/slots', { method: 'POST', body: { ...f, weekdays } }); toast('Slot added'); refresh(); });
+        }
+        if (kind === 'add-date') {
+          if (!f.date) return toast('Please pick the date.', true);
+          return run(btn, async () => { await api('/api/slots', { method: 'POST', body: { date: f.date, label: f.label, start: f.start, end: f.end } }); toast(`Slot added for ${fmtDay(f.date)}`); refresh(); });
         }
         if (kind === 'copy') {
           const to = [...form.querySelectorAll('input[name="to"]:checked')].map((c) => Number(c.value));
@@ -859,7 +933,41 @@
     },
   };
 
-  const VIEWS = { book, mine, account, players, bookings, squads, slots, window: bookingWindow, captains, bans, admins, activity };
+  // ---------- staff: booking history (kept for good, including cancelled and removed bookings) ----------
+  let histQ = '';
+  const history = {
+    async load() {
+      const r = await api(`/api/booking-history?q=${encodeURIComponent(histQ)}`);
+      history.next = r.next;
+      return `<h2>Booking history</h2><p class="hint">Every booking, cancellation and removal, newest first. Cancelled bookings keep the squad they had.</p>
+        <form class="toolbar" data-form="hq" novalidate><label class="f grow">Search by team or person<input type="search" name="q" value="${esc(histQ)}" placeholder="Team or name" autocomplete="off"></label><button class="btn" type="submit">Search</button></form>
+        <ul class="list" data-hist>${history.rows(r.entries) || '<li class="empty-note">Nothing yet.</li>'}</ul>
+        <button class="btn" type="button" data-act="more" style="margin-top:12px"${r.next ? '' : ' hidden'}>Show older</button>`;
+    },
+    rows: (list) => list.map((h) => {
+      const gone = h.action === 'Cancelled' || h.action === 'Removed by admin';
+      return `<li class="item${gone ? ' over-due' : ''}"><div class="main">
+        <b>${esc(h.team)} · ${esc(h.action)}</b>
+        <span class="sub" style="display:block">Match: ${esc(fmtDay(h.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}, ${esc(range(h.start_time, h.end_time))}${h.label ? ` · ${esc(h.label)}` : ''}</span>
+        <span class="sub" style="display:block">By ${esc(h.who || 'unknown')}${h.role ? ` <span class="role-tag">${esc(ROLE[h.role] || h.role)}</span>` : ''} · ${esc(stamp(h.at))}</span>
+        ${h.players.length ? `<details class="sub"><summary>Squad at the time (${h.players.length})</summary>${esc(h.players.join(', '))}</details>` : ''}
+        </div>${!gone && h.booking_id ? `<div class="acts"><a class="btn small" href="${esc(matchUrl(h.date, h.start_time))}">View squad</a></div>` : ''}</li>`;
+    }).join(''),
+    bind() {
+      panel.onsubmit = (e) => { e.preventDefault(); histQ = fields(e.target).q.trim(); refresh(); };
+      panel.onclick = (e) => {
+        const more = e.target.closest('[data-act="more"]');
+        if (more) run(more, async () => {
+          const r = await api(`/api/booking-history?q=${encodeURIComponent(histQ)}&before=${history.next}`);
+          history.next = r.next;
+          panel.querySelector('[data-hist]').insertAdjacentHTML('beforeend', history.rows(r.entries));
+          more.hidden = !r.next;
+        });
+      };
+    },
+  };
+
+  const VIEWS = { book, mine, account, players, bookings, history, squads, slots, window: bookingWindow, captains, bans, admins, activity };
 
   function drawWho() { $('who').innerHTML = `${esc(me.name || me.username)}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`; }
   let confirmed = false;
