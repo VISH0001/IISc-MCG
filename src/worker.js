@@ -423,33 +423,48 @@ const matchWhen = (b) => `${nice(b.date)}, ${t12(b.start_time)} – ${t12(b.end_
 const atTime = (ms) => new Date(ms + IST_OFFSET_MS).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
 
 // Runs every 15 minutes. For each team's match: a reminder 24 hours and 12 hours before (with the squad's state),
-// a last call 3 hours before if the squad is still missing, and a note 12 hours before squad changes close after the match.
+// a last call 3 hours before if the squad is still missing (and a nudge to the other captain to remind them),
+// and a note 12 hours before squad changes close after the match.
 async function sendReminders(env) {
   await ensureDatabase(env);
   const now = istNow(), s = await getSettings(env);
-  const { results } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.team, b.captain_id, b.created_at, ${SQUAD_SIZE} AS squad,
-      (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent,
+  const { results: all } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.team, b.captain_id, b.created_at, ${SQUAD_SIZE} AS squad,
+      COALESCE(NULLIF(u.name, ''), u.username) AS cap_name, u.phone AS cap_phone,
       (SELECT group_concat(stage) FROM push_sent ps WHERE ps.booking_id = b.id) AS sent
-    FROM bookings b WHERE b.captain_id IS NOT NULL AND b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time LIMIT 300`)
+    FROM bookings b LEFT JOIN users u ON u.id = b.captain_id WHERE b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time LIMIT 400`)
     .bind(addDays(now.date, -Math.ceil(s.squad_hours / 24) - 2), addDays(now.date, 2)).all();
   const stamps = [];
-  for (const b of results) {
+  for (const b of all) {
+    if (!b.captain_id) continue;
+    const opp = all.find((o) => o.date === b.date && o.start_time === b.start_time && o.id !== b.id);
+    b.opponent = opp ? opp.team : null;
     const sent = new Set((b.sent || '').split(',')), start = matchStart(b.date, b.start_time), left = start - Date.now();
     const raw = { date: b.date, start_time: b.start_time, end_time: b.end_time };
     const squadOk = b.squad >= MIN_SQUAD, name = matchName(b.team, b.opponent);
-    const squadLine = squadOk ? `Your squad is ready (${b.squad} players).` : `Your squad is still missing: add at least ${MIN_SQUAD} players before the match starts.`;
+    // The other team has not added its squad: ask this captain to remind them, with their captain's contact.
+    const oppMissing = opp && opp.squad < MIN_SQUAD;
+    const oppWho = opp && opp.cap_name ? `their captain, ${opp.cap_name}${opp.cap_phone ? ` (${opp.cap_phone})` : ''}` : 'their captain';
+    const oppLine = oppMissing ? ` ${opp.team} has not added their squad yet: please ask ${oppWho} to add it.` : '';
+    const squadLine = (squadOk ? `Your squad is ready (${b.squad} players).` : `Your squad is still missing: add at least ${MIN_SQUAD} players before the match starts.`) + oppLine;
     const mark = (...stages) => stages.forEach((st) => stamps.push(env.DB.prepare('INSERT OR IGNORE INTO push_sent (booking_id, stage, at) VALUES (?, ?, ?)').bind(b.id, st, Date.now())));
     // Booked after a reminder's time? That reminder is skipped (the booking alert already went out).
     const after = (h) => b.created_at > start - h * HOUR;
+    let told = false; // a reminder that already mentions the other team's missing squad went out in this run
     if (left > 0 && left <= 3 * HOUR && !squadOk && !sent.has('3h')) {
       await queueAlert(env, b.captain_id, { title: `Squad missing: ${name}`, body: `Your match starts at ${t12(b.start_time)} today (${matchWhen(b)}). Add at least ${MIN_SQUAD} players now.`, url: matchUrl(b) + '&squad=1', tag: `m${b.id}` });
       mark('3h', '12h', '24h');
     } else if (left > 0 && left <= 12 * HOUR && !sent.has('12h') && !sent.has('3h')) {
-      if (!after(12)) await queueAlert(env, b.captain_id, { title: `Match in ${Math.max(1, Math.round(left / HOUR))} hours: ${name}`, body: `${matchWhen(b)} at the IISc Main Cricket Ground. ${squadLine}`, url: matchUrl(b) + (squadOk ? '' : '&squad=1'), tag: `m${b.id}` });
+      const hrs = Math.max(1, Math.round(left / HOUR));
+      if (!after(12)) { await queueAlert(env, b.captain_id, { title: `Match in ${hrs} hour${hrs === 1 ? '' : 's'}: ${name}`, body: `${matchWhen(b)} at the IISc Main Cricket Ground. ${squadLine}`, url: matchUrl(b) + (squadOk ? '' : '&squad=1'), tag: `m${b.id}` }); told = true; }
       mark('12h', '24h');
     } else if (left > 12 * HOUR && left <= 24 * HOUR && !sent.has('24h')) {
       if (!after(24)) await queueAlert(env, b.captain_id, { title: `Match tomorrow: ${name}`, body: `${matchWhen(b)} at the IISc Main Cricket Ground. ${squadLine}`, url: matchUrl(b) + (squadOk ? '' : '&squad=1'), tag: `m${b.id}` });
       mark('24h');
+    }
+    // 3 hours before: the other team's squad is still missing.
+    if (left > 0 && left <= 3 * HOUR && oppMissing && !sent.has('opp3h')) {
+      if (!told) await queueAlert(env, b.captain_id, { title: `${opp.team} has no squad yet`, body: `Your match against ${opp.team} starts at ${t12(b.start_time)} today (${matchWhen(b)}), and they have not added their squad. Please ask ${oppWho} to add it before the match starts.`, url: matchUrl(b), tag: `o${b.id}` });
+      mark('opp3h');
     }
     const lock = squadDeadline(raw, s), toLock = lock - Date.now();
     if (s.squad_hours > 0 && toLock > 0 && toLock <= 12 * HOUR && Date.now() > matchEnd(b.date, b.start_time, b.end_time) && !sent.has('lock')) {

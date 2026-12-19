@@ -80,7 +80,8 @@ Live site: https://mcg.iisc.workers.dev/
 Captains get each alert as a phone notification (on devices where they turned notifications on) and as an email
 (to the email in their details, unless they turn email alerts off under Account):
 - 24 hours and 12 hours before each match, with whether the squad is ready.
-- 3 hours before, if the squad is still missing.
+- 3 hours before, if the squad is still missing. The other team's captain is also asked to remind them
+  (in their 24 h / 12 h reminders, and in a separate alert 3 hours before), with that captain's name and mobile.
 - 12 hours before squad changes close after a match.
 - When they book, when an opponent joins or cancels, when an admin books, removes or changes their squad.
 - When a place opens in a slot they could still book (other captains under their limit, not banned).
