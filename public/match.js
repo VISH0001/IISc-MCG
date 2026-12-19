@@ -82,8 +82,17 @@
       const team = data.teams.find((t) => String(t.booking_id) === b.dataset.id);
       const host = panel.querySelector(`[data-picker="${b.dataset.id}"]`);
       b.hidden = true;
-      MCG.squadPicker(host, { bookingId: team.booking_id, players: team.players, min: data.min_squad, max: data.max_squad, limit: data.player_limit,
-        onSaved: load, onClose: () => { b.hidden = false; } });
+      // No squad yet: start from the squad of this team's previous match.
+      let start = team.players, intro = '';
+      const last = team.last_squad;
+      if (!team.players.length && last && last.players.length) {
+        const can = last.players.filter((p) => p.available), cannot = last.players.filter((p) => !p.available);
+        start = can;
+        intro = `<b>Started from your squad for ${esc(fmtDay(last.date))}${last.opponent ? ` vs ${esc(last.opponent)}` : ''}.</b> Remove anyone who isn't playing this match, add the rest, then tap Save squad. Nothing is saved until you do.`
+          + (cannot.length ? `<br>Left out because they can't play this match: ${cannot.map((p) => `${esc(p.name)} (${esc(p.why)})`).join('; ')}.` : '');
+      }
+      MCG.squadPicker(host, { bookingId: team.booking_id, players: start, min: data.min_squad, max: data.max_squad, limit: data.player_limit,
+        onSaved: load, onClose: () => { b.hidden = false; }, intro });
       return;
     }
     if (b.dataset.act === 'cancel') {

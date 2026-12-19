@@ -1082,6 +1082,37 @@ async function api(request, env, url, ctx = {}) {
       if (staff) { t.captain = b.captain_username || null; t.phone = b.captain_phone || null; }
       return t;
     });
+    // No squad yet: offer the team's squad from its previous match as a starting point, marking who cannot play this one.
+    for (const [i, t] of teams.entries()) {
+      if (!t.booking_id || t.players.length || !t.can_edit_squad) continue;
+      const b = rows[i];
+      const prev = await env.DB.prepare(`SELECT b.id, b.date, b.start_time,
+          (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
+        FROM bookings b
+        WHERE (CASE WHEN ?1 IS NOT NULL THEN b.captain_id = ?1 ELSE b.captain_id IS NULL AND lower(b.team) = lower(?2) END)
+          AND (b.date < ?3 OR (b.date = ?3 AND b.start_time < ?4))
+          AND EXISTS (SELECT 1 FROM squad_players sp WHERE sp.booking_id = b.id)
+        ORDER BY b.date DESC, b.start_time DESC LIMIT 1`).bind(b.captain_id, b.team, b.date, b.start_time).first();
+      if (!prev) continue;
+      const [{ results: list }, counts, bans] = await Promise.all([
+        env.DB.prepare(`SELECT p.id, p.name, p.department FROM squad_players sp JOIN players p ON p.id = sp.player_id
+          WHERE sp.booking_id = ? ORDER BY sp.pos`).bind(prev.id).all(),
+        playedCounts(env, s, b.id),
+        playerBans(env, b.date),
+      ]);
+      const other = new Set(players.filter((p) => p.booking_id !== b.id).map((p) => p.id));
+      const limitApplies = inCycle(b.date, s);
+      t.last_squad = {
+        date: prev.date, start: prev.start_time, opponent: prev.opponent || null,
+        players: list.map((p) => {
+          let why = '';
+          if (other.has(p.id)) why = 'playing for the other team in this match';
+          else if (bans[p.id]) why = `banned${bans[p.id].until ? ` until ${nice(bans[p.id].until)}` : ''}`;
+          else if (limitApplies && (counts[p.id] || 0) >= s.player_limit) why = `already in ${counts[p.id]} ${counts[p.id] === 1 ? 'match' : 'matches'} this cycle (limit ${s.player_limit})`;
+          return { id: p.id, name: p.name, department: p.department, available: !why, why };
+        }),
+      };
+    }
     return json({ date, start, end: base.end_time, label: base.label, start_ms: startMs, server_ms: Date.now(),
       teams_per_slot: TEAMS_PER_SLOT, min_squad: MIN_SQUAD, max_squad: MAX_SQUAD, player_limit: s.player_limit,
       cancel_hours: s.cancel_hours, squad_hours: s.squad_hours, teams, viewer: me && me.confirmed ? me.role : null });

@@ -64,6 +64,9 @@ Live site: https://mcg.iisc.workers.dev/
   Rows already registered (same email) are left as they are, so a corrected sheet can be imported again.
 - Captains build a squad by searching names and tapping suggestions (name and department). They cannot type
   a name freely: a player who is not found must be registered first.
+- When a team opens Add squad for a match with no squad yet, the picker starts with the squad from that team's
+  most recent earlier match that has one. Players who can't play this match (limit reached, banned, or in the
+  other team) are left out and listed with the reason. Nothing is saved until Save squad.
 - A squad has 11 to 20 players, due before the match starts, and can be changed until a set number of hours
   after the match ends (default 48). Captains can cancel until the cut-off (default 24 hours before).
 - Each player can play a set number of matches per cycle (by default the same as the slots per team). A player who

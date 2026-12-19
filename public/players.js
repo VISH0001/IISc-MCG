@@ -127,11 +127,13 @@
   }
 
   // The squad picker on the match page: search, tap to add, remove, register a missing player, save.
-  function squadPicker(host, { bookingId, players, min, max, limit, onSaved, onClose }) {
+  // intro: optional HTML (already escaped) shown above the list, e.g. where a pre-filled squad came from.
+  function squadPicker(host, { bookingId, players, min, max, limit, onSaved, onClose, intro }) {
     let chosen = players.map((p) => ({ id: p.id, name: p.name, department: p.department }));
     host.innerHTML = `<div class="picker-box stack-gap">
       <h3 style="margin:0">Choose your squad</h3>
       <p class="hint" style="margin:0">Search the registered players by name and tap one to add them. A squad has ${min} to ${max} players. Each player can play ${limit} ${limit === 1 ? 'match' : 'matches'} in this booking cycle.</p>
+      ${intro ? `<div class="notice wait picker-intro" style="margin:0">${intro}</div>` : ''}
       <ol class="chosen" data-chosen></ol>
       <p class="squad-count" data-count aria-live="polite"></p>
       <label class="f">Add a player<input type="search" data-q placeholder="Type a player's name" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="search"></label>
