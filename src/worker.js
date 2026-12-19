@@ -493,7 +493,9 @@ async function bookingAlerts(env, me, kind, b) {
   }
   // cancelled or removed
   if (staff && b.captain_id && b.captain_id !== me.id) await queueAlert(env, b.captain_id, { title: `An admin removed ${b.team} from a match`, body: `${b.team} is no longer playing on ${when}. Contact an admin if this is a mistake.`, url: '/dashboard#mine' });
-  if (other && other.captain_id) await queueAlert(env, other.captain_id, { title: `${b.team} cancelled your match`, body: `Your match on ${when} is waiting for an opponent again.`, url });
+  if (other && other.captain_id) await queueAlert(env, other.captain_id, staff
+    ? { title: `${b.team} was removed from your match`, body: `An admin removed ${b.team}. Your match on ${when} is waiting for an opponent again.`, url }
+    : { title: `${b.team} cancelled your match`, body: `Your match on ${when} is waiting for an opponent again.`, url });
   // A place opened up: tell captains who can still book in this cycle (not banned, under their limit, not already in this slot).
   const start = matchStart(b.date, b.start_time);
   if (s.state !== 'open' || !inCycle(b.date, s) || start - Date.now() < HOUR) return;
