@@ -1,0 +1,84 @@
+:root {
+  --bg: #ffffff;
+  --ink: #0e1a13;
+  --mute: #56665c;
+  --line: #dbe4de;
+  --soft: #f1f5f2;
+  --card: #ffffff;
+  --field: #0d4a2a;
+  --field2: #125a33;
+  --clay: #efdcb2;
+  --clayink: #4f3910;
+  --red: #c8102e;
+  --ok: #11713c;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1310; --ink: #e6eee8; --mute: #9aab9f; --line: #26352d; --soft: #131e18; --card: #111b16;
+    --field: #0a3a21; --field2: #0d4427; --clay: #4d3c1f; --clayink: #f3e2bb; --red: #ff6b7d; --ok: #5fd393;
+  }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Barlow, system-ui, -apple-system, "Segoe UI", sans-serif; overflow-x: clip; }
+h1, h2 { font-family: "Barlow Condensed", Barlow, sans-serif; font-weight: 700; line-height: 1.05; margin: 0; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
+button { font: inherit; color: inherit; cursor: pointer; min-height: 44px; border-radius: 10px; }
+:focus-visible { outline: 3px solid #ffd166; outline-offset: 2px; }
+
+/* Header */
+.hd { background: repeating-linear-gradient(90deg, var(--field) 0 72px, var(--field2) 72px 144px); color: #fff; padding: 24px 0 18px; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.kicker { margin: 0 0 6px; font-weight: 600; color: #bfe0ca; }
+.hd h1 { font-size: clamp(34px, 7vw, 56px); }
+.addr { margin: 8px 0 0; color: #d3e8da; }
+.field { width: 220px; flex: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.chips button { background: rgba(0,0,0,.15); border: 1.5px solid rgba(255,255,255,.55); color: #fff; padding: 0 18px; font-weight: 600; border-radius: 999px; }
+.chips [aria-pressed="true"] { background: #fff; color: #0d4a2a; border-color: #fff; }
+.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 14px; }
+.days button { display: grid; justify-items: center; padding: 8px 2px 12px; background: rgba(255,255,255,.1); border: 1.5px solid transparent; color: #fff; position: relative; overflow: hidden; min-height: 68px; }
+.days small { font-size: 13px; opacity: .9; }
+.days b { font: 700 26px/1 "Barlow Condensed", sans-serif; }
+.days i { position: absolute; left: 0; bottom: 0; height: 5px; background: #e9c98a; }
+.days [aria-pressed="true"] { background: #fff; color: #0d4a2a; }
+.days [aria-pressed="true"] i { background: var(--red); }
+
+/* Schedule */
+main.wrap { padding-top: 26px; padding-bottom: 40px; }
+.dayline { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; border-bottom: 3px solid var(--ink); padding-bottom: 10px; }
+.dayline h2 { font-size: clamp(28px, 5vw, 38px); }
+.summary { margin: 0; font-weight: 600; color: var(--mute); }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0 16px; font-size: 14px; color: var(--mute); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.dot.open { border: 2px solid var(--ok); }
+.dot.booked { background: var(--clay); border: 2px solid var(--clayink); }
+.dot.over { background: var(--line); }
+.slots { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.slot { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 14px 16px; border-radius: 14px; border: 2px solid var(--line); background: var(--card); }
+.slot .tm { font: 700 22px/1.1 "Barlow Condensed", sans-serif; }
+.slot .lb { color: var(--mute); font-size: 14px; grid-column: 1; }
+.slot .st { grid-column: 1 / -1; margin-top: 8px; font: 700 24px/1.15 "Barlow Condensed", sans-serif; overflow-wrap: anywhere; }
+.slot .pr { grid-row: 1; grid-column: 2; font-weight: 700; }
+.slot.open { border-color: var(--ok); }
+.slot.open .st { color: var(--ok); }
+.slot.booked { background: var(--clay); border-color: var(--clay); color: var(--clayink); }
+.slot.booked .lb { color: inherit; opacity: .85; }
+.slot.over { opacity: .55; }
+.sample { margin: 22px 0 0; font-size: 14px; color: var(--mute); }
+
+/* Footer */
+.ft { border-top: 1px solid var(--line); padding: 20px 0 28px; color: var(--mute); }
+.ft .wrap { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+.ft strong { color: var(--ink); }
+.ft a { color: inherit; }
+
+@media (max-width: 600px) {
+  .field { width: 96px; }
+  .hd { padding-top: 18px; }
+  .days b { font-size: 22px; }
+  .days small { font-size: 12px; }
+}
