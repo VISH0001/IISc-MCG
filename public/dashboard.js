@@ -295,9 +295,6 @@
     $('tabs').innerHTML = '';
     panel.innerHTML = `<form class="card stack-gap confirm-card" data-form="confirm" novalidate>
         <h2 style="margin:0">${first ? 'Welcome! Add your details' : 'Confirm your details'}</h2>
-        ${first ? '' : `<p class="hint" style="margin:0">You logged in on a new browser or after logging out. Check your details, change anything that is out of date, then confirm.
-          ${codeNeeded ? ' We will email a 6-digit code to your IISc email to finish logging in.' : ''}
-          ${me.role === 'captain' ? " Your name, mobile number and email are shown on the public Teams' Captains page so other teams can reach you." : ''}</p>`}
         ${detailFields(me)}
         <button class="btn primary" type="submit" data-done="Confirm and continue">${codeNeeded ? 'Send code to my email' : 'Confirm details'}</button>
       </form>`;

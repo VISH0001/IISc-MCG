@@ -850,7 +850,7 @@ async function api(request, env, url, ctx = {}) {
     const at = Date.now();
     try {
       await sendEmail(env, mail, `Your IISc MCG login code: ${code}`,
-        `Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to finish logging in as ${me.username}. It works for 10 minutes.\n\nIf you did not try to log in, you can ignore this email.\n\n— IISc Main Cricket Ground booking site`);
+        `Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to finish logging in as ${me.username}.\n\nIf you did not try to log in, you can ignore this email.\n\n— IISc Main Cricket Ground booking site`);
     } catch (e) { fail(502, `The code could not be emailed: ${e.message}`); }
     await env.DB.prepare(`INSERT OR REPLACE INTO email_codes (token_hash, email, code_hash, expires_at, tries, sent_at, sends, first_sent) VALUES (?, ?, ?, ?, 0, ?, ?, ?)`)
       .bind(me.tokenHash, mail, await sha256(code + me.tokenHash), at + 10 * 60000, at, fresh ? 1 : prev.sends + 1, fresh ? at : prev.first_sent).run();
