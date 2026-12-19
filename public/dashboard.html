@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · IISc Main Cricket Ground</title>
+  <meta name="theme-color" content="#0d4a2a">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="dash-hd">
+    <div class="wrap">
+      <div>
+        <h1>IISc Main Cricket Ground</h1>
+        <p id="who">Loading…</p>
+      </div>
+      <div class="acts">
+        <a class="btn" href="/">View schedule</a>
+        <button class="btn" type="button" id="logout">Log out</button>
+      </div>
+    </div>
+  </header>
+  <nav class="tabs" aria-label="Sections"><div class="wrap" id="tabs"></div></nav>
+  <main class="wrap panel" id="panel"><p class="hint">Loading…</p></main>
+  <script src="lib.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>

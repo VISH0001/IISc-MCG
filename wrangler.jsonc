@@ -1,8 +1,17 @@
-// Cloudflare settings: publish the files in the "public" folder as the website.
+// Cloudflare settings.
+// - src/worker.js answers /api/* requests (logins, slots, bookings).
+// - Everything else is served from the "public" folder.
+// - DB is the D1 database. Cloudflare creates it automatically on the first deploy.
 {
   "name": "mcg",
+  "main": "src/worker.js",
   "compatibility_date": "2026-12-19",
   "assets": {
-    "directory": "./public"
-  }
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "mcg-db" }
+  ],
+  "observability": { "enabled": true }
 }

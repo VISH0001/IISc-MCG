@@ -8,21 +8,38 @@ Live site: https://mcg.iisc.workers.dev/
 
 | File | What it does |
 | --- | --- |
-| `public/index.html` | The page structure |
+| `public/index.html`, `public/app.js` | The public schedule anyone can see |
+| `public/login.html` | The single login page for the CEO, admins and captains |
+| `public/dashboard.html`, `public/dashboard.js` | What each role sees after logging in |
+| `public/lib.js` | Small helpers shared by the pages |
 | `public/styles.css` | Colours, fonts and layout for desktop and mobile |
-| `public/app.js` | Venue details, grounds, slots and prices (at the top), and the page logic |
-| `public/favicon.svg` | The small icon shown in the browser tab |
-| `public/img/banner.jpg` | The ground photo at the top of the page |
-| `wrangler.jsonc` | Tells Cloudflare to publish the `public` folder |
+| `public/img/` | The ground photo used in the header |
+| `src/worker.js` | The server: logins, slots, bookings, bans and the booking window, stored in a D1 database |
+| `wrangler.jsonc` | Cloudflare settings: the server, the `public` folder and the database |
 
-## Changing the basics
+## Who can do what
 
-Open `public/app.js`. The settings at the top hold the venue name, address, phone number, grounds, slot times and prices.
+| | CEO | Admin | Captain |
+| --- | --- | --- | --- |
+| Weekly slots (add, edit, delete, copy) | Yes | Yes | No |
+| Booking window (open now or later, last date, slots per team) | Yes | Yes | No |
+| Book or cancel any booking | Yes | Yes | No |
+| Create captain logins, reset their passwords | Yes | Yes | No |
+| Ban and unban teams or players | Yes | Yes | No |
+| Create admins, reset their passwords | Yes | No | No |
+| Change own password | Yes | Yes | Yes |
+| Book slots for own team (within the limits), cancel own bookings | No | No | Yes |
+
+## First-time setup
+
+The CEO (`CEO`) and first admin (`admin1`) accounts are created on the first visit, using the
+`INITIAL_PASSWORD` secret set in Cloudflare (Settings > Variables and Secrets). Passwords are never
+stored in this repository; only salted hashes are kept, in the database.
 
 ## How it goes live
 
-The site is hosted free on Cloudflare (Workers with static assets), connected to this repository. Every change pushed to the `main` branch is published automatically within a minute or two.
+The site is hosted free on Cloudflare Workers with a D1 database, connected to this repository. Every change pushed to the `main` branch is published automatically within a minute or two.
 
 ## Status
 
-Step 1: a public, view-only schedule with sample bookings. Logins, real bookings and admin features come in later steps.
+Step 2: logins for the CEO, admins and captains; weekly slots; booking window; bans; captain bookings.

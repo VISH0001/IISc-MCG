@@ -1,0 +1,496 @@
+// IISc MCG slot booking: the server part.
+// Runs on Cloudflare Workers. Handles /api/* requests and stores everything in a D1 database.
+// Every other address is served from the files in /public.
+
+const IST_OFFSET_MS = 330 * 60 * 1000; // India Standard Time, UTC+05:30 (no daylight saving)
+const SESSION_DAYS = 14;
+const PBKDF2_ITERATIONS = 100000;
+const COOKIE = 'mcg_sid';
+const MAX_FAILS_PER_USER = 5; // failed logins allowed per username in 15 minutes
+const MAX_FAILS_PER_IP = 30;
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS users (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+     role TEXT NOT NULL CHECK (role IN ('ceo', 'admin', 'captain')),
+     team TEXT, phone TEXT,
+     pass_salt TEXT NOT NULL, pass_hash TEXT NOT NULL,
+     created_at INTEGER NOT NULL, created_by INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS sessions (
+     token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS login_failures (fail_key TEXT NOT NULL, at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS login_failures_by_key ON login_failures (fail_key, at)`,
+  `CREATE TABLE IF NOT EXISTS slots (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     weekday INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+     start_time TEXT NOT NULL, end_time TEXT NOT NULL, label TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, val TEXT)`,
+  `CREATE TABLE IF NOT EXISTS bookings (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     date TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+     team TEXT NOT NULL, captain_id INTEGER, created_by INTEGER, created_at INTEGER NOT NULL,
+     UNIQUE (date, start_time))`,
+  `CREATE INDEX IF NOT EXISTS bookings_by_captain ON bookings (captain_id, date)`,
+  `CREATE TABLE IF NOT EXISTS bans (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT NOT NULL, reason TEXT NOT NULL,
+     created_by INTEGER, created_at INTEGER NOT NULL)`,
+];
+
+// ---------- small helpers ----------
+const enc = new TextEncoder();
+const b64e = (bytes) => btoa(String.fromCharCode(...bytes));
+const b64d = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+class HttpError extends Error {
+  constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
+}
+const fail = (status, message, extra) => { throw new HttpError(status, message, extra); };
+
+function json(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
+  });
+}
+
+async function readBody(request) {
+  const text = await request.text();
+  if (text.length > 20000) fail(413, 'Request too large.');
+  if (!text) return {};
+  try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : {}; } catch { fail(400, 'Bad request.'); }
+}
+
+// Time in India
+function istNow() {
+  const d = new Date(Date.now() + IST_OFFSET_MS).toISOString();
+  return { date: d.slice(0, 10), hm: d.slice(11, 16), ms: Date.now() };
+}
+const weekdayOf = (date) => new Date(date + 'T00:00:00Z').getUTCDay();
+const addDays = (date, n) => new Date(Date.parse(date + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+
+// ---------- validation ----------
+const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z'));
+const isTime = (s) => typeof s === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+function text(v, max, what, required = true) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (required && !s) fail(400, `Please enter ${what}.`);
+  if (s.length > max) fail(400, `${what[0].toUpperCase() + what.slice(1)} is too long (max ${max} characters).`);
+  return s;
+}
+function username(v) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (!/^[A-Za-z0-9._-]{3,32}$/.test(s)) fail(400, 'Username must be 3–32 letters, numbers, dots, dashes or underscores.');
+  return s;
+}
+function password(v) {
+  if (typeof v !== 'string' || v.length < 4 || v.length > 128) fail(400, 'Password must be at least 4 characters.');
+  return v;
+}
+function slotTimes(body) {
+  const start = body.start, end = body.end === '00:00' ? '24:00' : body.end;
+  if (!isTime(start) || !(isTime(end) || end === '24:00')) fail(400, 'Please enter a valid start and end time.');
+  if (end <= start) fail(400, 'The end time must be after the start time.');
+  return { start, end, label: text(body.label, 40, 'a slot name', false) };
+}
+
+// ---------- passwords and sessions ----------
+async function hashPassword(pw, saltB64) {
+  const salt = saltB64 ? b64d(saltB64) : crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: PBKDF2_ITERATIONS }, key, 256);
+  return { salt: b64e(salt), hash: b64e(new Uint8Array(bits)) };
+}
+function sameString(a, b) {
+  if (a.length !== b.length) return false;
+  let x = 0;
+  for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return x === 0;
+}
+const sha256 = async (s) => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s))));
+
+function getCookie(request, name) {
+  const all = request.headers.get('cookie') || '';
+  for (const part of all.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return v.join('=');
+  }
+  return null;
+}
+const cookieHeader = (value, maxAge) =>
+  `${COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+
+async function currentUser(env, request) {
+  const token = getCookie(request, COOKIE);
+  if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.username, u.role, u.team, u.phone FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ? AND s.expires_at > ?`).bind(await sha256(token), Date.now()).first();
+  return row || null;
+}
+const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, team: u.team || '', phone: u.phone || '' });
+const isStaff = (u) => u && (u.role === 'ceo' || u.role === 'admin');
+
+// ---------- database setup ----------
+let schemaReady = null;
+async function ensureDatabase(env) {
+  if (!env.DB) fail(500, 'The database is not connected yet. Check the Cloudflare build log.');
+  if (!schemaReady) schemaReady = env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s))).catch((e) => { schemaReady = null; throw e; });
+  await schemaReady;
+  // First run: create the CEO and the first admin from the INITIAL_PASSWORD secret.
+  const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+  if (n === 0) {
+    if (!env.INITIAL_PASSWORD) return false;
+    const now = Date.now();
+    for (const [name, role] of [['CEO', 'ceo'], ['admin1', 'admin']]) {
+      const { salt, hash } = await hashPassword(env.INITIAL_PASSWORD);
+      await env.DB.prepare(`INSERT OR IGNORE INTO users (username, role, pass_salt, pass_hash, created_at) VALUES (?, ?, ?, ?, ?)`)
+        .bind(name, role, salt, hash, now).run();
+    }
+  }
+  return true;
+}
+
+async function getSettings(env) {
+  const { results } = await env.DB.prepare('SELECT name, val FROM settings').all();
+  const s = Object.fromEntries(results.map((r) => [r.name, r.val]));
+  const openAt = s.open_at ? Number(s.open_at) : null;
+  const until = s.until || null;
+  const perTeam = Math.max(1, Number(s.per_team) || 2);
+  const now = istNow();
+  let state = 'closed';
+  if (openAt) state = now.ms < openAt ? 'scheduled' : (until && until < now.date ? 'ended' : 'open');
+  return { state, open_at: openAt, until, per_team: perTeam };
+}
+
+// Slots for a range of dates: weekly slots plus anything already booked.
+async function schedule(env, from, days) {
+  const to = addDays(from, days - 1);
+  const [{ results: slots }, { results: books }] = await env.DB.batch([
+    env.DB.prepare('SELECT id, weekday, start_time, end_time, label FROM slots ORDER BY start_time'),
+    env.DB.prepare('SELECT id, date, start_time, end_time, label, team, captain_id FROM bookings WHERE date BETWEEN ? AND ? ORDER BY start_time').bind(from, to),
+  ]);
+  const out = [];
+  for (let i = 0; i < days; i++) {
+    const date = addDays(from, i), wd = weekdayOf(date);
+    const list = slots.filter((s) => s.weekday === wd).map((s) => ({ slot_id: s.id, start: s.start_time, end: s.end_time, label: s.label, booking: null }));
+    for (const b of books.filter((b) => b.date === date)) {
+      const match = list.find((s) => s.start === b.start_time);
+      const booking = { id: b.id, team: b.team, captain_id: b.captain_id };
+      if (match) match.booking = booking;
+      else list.push({ slot_id: null, start: b.start_time, end: b.end_time, label: b.label, booking });
+    }
+    list.sort((a, b) => a.start.localeCompare(b.start));
+    out.push({ date, slots: list });
+  }
+  return out;
+}
+
+// ---------- the API ----------
+async function api(request, env, url) {
+  const method = request.method;
+  const path = url.pathname.replace(/\/+$/, '');
+  // Requests that change something must come from this site's own pages.
+  if (method !== 'GET' && request.headers.get('x-mcg') !== '1') fail(403, 'Request blocked.');
+
+  const ready = await ensureDatabase(env);
+  const me = await currentUser(env, request);
+  const needUser = () => me || fail(401, 'Please log in.');
+  const needStaff = () => (isStaff(needUser()) ? me : fail(403, 'Only admins can do this.'));
+  const now = istNow();
+
+  // --- public schedule ---
+  if (path === '/api/schedule' && method === 'GET') {
+    const from = isDate(url.searchParams.get('from')) ? url.searchParams.get('from') : now.date;
+    const days = Math.min(62, Math.max(1, Number(url.searchParams.get('days')) || 7));
+    const [settings, list] = await Promise.all([getSettings(env), schedule(env, from, days)]);
+    const staff = isStaff(me);
+    for (const d of list) for (const s of d.slots) {
+      if (s.booking) s.booking = staff || (me && s.booking.captain_id === me.id)
+        ? s.booking : { team: s.booking.team };
+    }
+    return json({ today: now.date, now: now.hm, booking: settings, days: list });
+  }
+
+  // --- login / logout / me ---
+  if (path === '/api/login' && method === 'POST') {
+    if (!ready) fail(503, 'Setup is not finished: add the INITIAL_PASSWORD secret in Cloudflare, then try again.');
+    const body = await readBody(request);
+    const name = typeof body.username === 'string' ? body.username.trim() : '';
+    const pw = typeof body.password === 'string' ? body.password : '';
+    if (!name || !pw) fail(400, 'Please enter your username and password.');
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+    const since = Date.now() - 15 * 60 * 1000;
+    const keys = ['u:' + name.toLowerCase(), 'ip:' + ip];
+    const [{ n: userFails }, { n: ipFails }] = await Promise.all(keys.map((k) =>
+      env.DB.prepare('SELECT COUNT(*) AS n FROM login_failures WHERE fail_key = ? AND at > ?').bind(k, since).first()));
+    if (userFails >= MAX_FAILS_PER_USER || ipFails >= MAX_FAILS_PER_IP) fail(429, 'Too many wrong attempts. Please wait 15 minutes and try again.');
+    const user = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(name).first();
+    const check = await hashPassword(pw, user ? user.pass_salt : undefined);
+    if (!user || !sameString(check.hash, user.pass_hash)) {
+      await env.DB.batch([
+        ...keys.map((k) => env.DB.prepare('INSERT INTO login_failures (fail_key, at) VALUES (?, ?)').bind(k, Date.now())),
+        env.DB.prepare('DELETE FROM login_failures WHERE at < ?').bind(Date.now() - 86400000),
+      ]);
+      fail(401, 'Wrong username or password.');
+    }
+    const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').bind(await sha256(token), user.id, Date.now() + SESSION_DAYS * 86400000),
+      env.DB.prepare('DELETE FROM login_failures WHERE fail_key = ?').bind(keys[0]),
+      env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()),
+    ]);
+    return json({ user: publicUser(user) }, 200, { 'set-cookie': cookieHeader(token, SESSION_DAYS * 86400) });
+  }
+  if (path === '/api/logout' && method === 'POST') {
+    const token = getCookie(request, COOKIE);
+    if (token) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
+    return json({ ok: true }, 200, { 'set-cookie': cookieHeader('', 0) });
+  }
+  if (path === '/api/me' && method === 'GET') {
+    if (!me) return json({ user: null });
+    const ban = me.role === 'captain'
+      ? await env.DB.prepare('SELECT reason, created_at FROM bans WHERE user_id = ? ORDER BY id DESC').bind(me.id).first() : null;
+    return json({ user: publicUser(me), ban });
+  }
+  if (path === '/api/me/password' && method === 'POST') {
+    needUser();
+    const body = await readBody(request);
+    const row = await env.DB.prepare('SELECT pass_salt, pass_hash FROM users WHERE id = ?').bind(me.id).first();
+    const check = await hashPassword(typeof body.current === 'string' ? body.current : '', row.pass_salt);
+    if (!sameString(check.hash, row.pass_hash)) fail(400, 'Your current password is wrong.');
+    const { salt, hash } = await hashPassword(password(body.next));
+    const token = getCookie(request, COOKIE);
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?').bind(salt, hash, me.id),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(me.id, await sha256(token)),
+    ]);
+    return json({ ok: true });
+  }
+
+  // --- booking window settings ---
+  if (path === '/api/settings' && method === 'GET') { needUser(); return json(await getSettings(env)); }
+  if (path === '/api/settings' && method === 'PUT') {
+    needStaff();
+    const body = await readBody(request);
+    let openAt;
+    if (body.mode === 'now') openAt = String(Date.now());
+    else if (body.mode === 'later') {
+      if (typeof body.open_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.open_at)) fail(400, 'Please pick the date and time booking opens.');
+      openAt = String(Date.parse(body.open_at + ':00Z') - IST_OFFSET_MS);
+    } else if (body.mode === 'closed') openAt = '';
+    else if (body.mode === 'keep') openAt = null;
+    else fail(400, 'Please choose when booking opens.');
+    if (!isDate(body.until)) fail(400, 'Please pick the last date that can be booked.');
+    const perTeam = Number(body.per_team);
+    if (!Number.isInteger(perTeam) || perTeam < 1 || perTeam > 50) fail(400, 'Slots per team must be a whole number from 1 to 50.');
+    const stmts = [
+      env.DB.prepare('INSERT OR REPLACE INTO settings (name, val) VALUES (?, ?)').bind('until', body.until),
+      env.DB.prepare('INSERT OR REPLACE INTO settings (name, val) VALUES (?, ?)').bind('per_team', String(perTeam)),
+    ];
+    if (openAt !== null) stmts.push(env.DB.prepare('INSERT OR REPLACE INTO settings (name, val) VALUES (?, ?)').bind('open_at', openAt));
+    await env.DB.batch(stmts);
+    return json(await getSettings(env));
+  }
+
+  // --- weekly slots ---
+  if (path === '/api/slots' && method === 'GET') {
+    needStaff();
+    const { results } = await env.DB.prepare('SELECT id, weekday, start_time AS start, end_time AS end, label FROM slots ORDER BY weekday, start_time').all();
+    return json({ slots: results });
+  }
+  if (path === '/api/slots' && method === 'POST') {
+    needStaff();
+    const body = await readBody(request);
+    const { start, end, label } = slotTimes(body);
+    const days = Array.isArray(body.weekdays) ? [...new Set(body.weekdays.map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
+    if (!days.length) fail(400, 'Please choose at least one day of the week.');
+    const clash = await env.DB.prepare(`SELECT weekday FROM slots WHERE weekday IN (${days.map(() => '?').join(',')}) AND start_time < ? AND end_time > ? LIMIT 1`)
+      .bind(...days, end, start).first();
+    if (clash) fail(409, `This overlaps a slot that already exists on ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][clash.weekday]}.`);
+    await env.DB.batch(days.map((d) => env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label) VALUES (?, ?, ?, ?)').bind(d, start, end, label)));
+    return json({ ok: true });
+  }
+  if (path === '/api/slots/copy' && method === 'POST') {
+    needStaff();
+    const body = await readBody(request);
+    const from = Number(body.from);
+    const to = Array.isArray(body.to) ? [...new Set(body.to.map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6 && d !== from) : [];
+    if (!(from >= 0 && from <= 6) || !to.length) fail(400, 'Please choose the days to copy to.');
+    const { results } = await env.DB.prepare('SELECT start_time, end_time, label FROM slots WHERE weekday = ?').bind(from).all();
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM slots WHERE weekday IN (${to.map(() => '?').join(',')})`).bind(...to),
+      ...to.flatMap((d) => results.map((s) => env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label) VALUES (?, ?, ?, ?)').bind(d, s.start_time, s.end_time, s.label))),
+    ]);
+    return json({ ok: true });
+  }
+  let m;
+  if ((m = path.match(/^\/api\/slots\/(\d+)$/))) {
+    needStaff();
+    const id = Number(m[1]);
+    const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(id).first() || fail(404, 'That slot no longer exists.');
+    if (method === 'PUT') {
+      const { start, end, label } = slotTimes(await readBody(request));
+      const clash = await env.DB.prepare('SELECT id FROM slots WHERE weekday = ? AND id != ? AND start_time < ? AND end_time > ? LIMIT 1')
+        .bind(slot.weekday, id, end, start).first();
+      if (clash) fail(409, 'This overlaps another slot on the same day.');
+      await env.DB.prepare('UPDATE slots SET start_time = ?, end_time = ?, label = ? WHERE id = ?').bind(start, end, label, id).run();
+      return json({ ok: true });
+    }
+    if (method === 'DELETE') { await env.DB.prepare('DELETE FROM slots WHERE id = ?').bind(id).run(); return json({ ok: true }); }
+  }
+
+  // --- bookings ---
+  if (path === '/api/bookings' && method === 'GET') {
+    needUser();
+    const from = isDate(url.searchParams.get('from')) ? url.searchParams.get('from') : now.date;
+    const to = isDate(url.searchParams.get('to')) ? url.searchParams.get('to') : addDays(from, 30);
+    const q = isStaff(me)
+      ? env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.captain_id, u.username AS captain
+          FROM bookings b LEFT JOIN users u ON u.id = b.captain_id WHERE b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(from, to)
+      : env.DB.prepare(`SELECT id, date, start_time AS start, end_time AS end, label, team FROM bookings
+          WHERE captain_id = ? AND date BETWEEN ? AND ? ORDER BY date, start_time`).bind(me.id, from, to);
+    return json({ bookings: (await q.all()).results });
+  }
+  if (path === '/api/bookings' && method === 'POST') {
+    needUser();
+    const body = await readBody(request);
+    if (!isDate(body.date)) fail(400, 'Please pick a date.');
+    const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(Number(body.slot_id)).first();
+    if (!slot || slot.weekday !== weekdayOf(body.date)) fail(400, 'That slot is not available on this date.');
+    if (body.date < now.date || (body.date === now.date && slot.start_time <= now.hm)) fail(400, 'This slot has already started.');
+    let team, captainId;
+    if (isStaff(me)) {
+      if (body.captain_id) {
+        const cap = await env.DB.prepare(`SELECT id, team, username FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.captain_id)).first() || fail(400, 'That captain no longer exists.');
+        team = cap.team || cap.username; captainId = cap.id;
+      } else { team = text(body.team, 60, 'a team name'); captainId = null; }
+    } else {
+      const ban = await env.DB.prepare('SELECT reason FROM bans WHERE user_id = ?').bind(me.id).first();
+      if (ban) fail(403, `Your team is banned from booking. Reason: ${ban.reason}`);
+      const s = await getSettings(env);
+      if (s.state === 'scheduled') fail(403, 'Booking has not opened yet.');
+      if (s.state !== 'open') fail(403, 'Booking is closed right now.');
+      if (s.until && body.date > s.until) fail(403, 'Bookings are not open for this date yet.');
+      team = me.team || me.username; captainId = me.id;
+      try {
+        const r = await env.DB.prepare(`INSERT INTO bookings (date, start_time, end_time, label, team, captain_id, created_by, created_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM bookings WHERE captain_id = ? AND date >= ?) < ?`)
+          .bind(body.date, slot.start_time, slot.end_time, slot.label, team, captainId, me.id, Date.now(), me.id, now.date, s.per_team).run();
+        if (!r.meta.changes) fail(409, `Your team already has ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'}, which is the limit.`);
+        return json({ ok: true });
+      } catch (e) { if (e instanceof HttpError) throw e; if (/UNIQUE/i.test(String(e))) fail(409, 'Sorry, this slot was just booked by another team.'); throw e; }
+    }
+    try {
+      await env.DB.prepare(`INSERT INTO bookings (date, start_time, end_time, label, team, captain_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(body.date, slot.start_time, slot.end_time, slot.label, team, captainId, me.id, Date.now()).run();
+    } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'This slot is already booked.'); throw e; }
+    return json({ ok: true });
+  }
+  if ((m = path.match(/^\/api\/bookings\/(\d+)$/)) && method === 'DELETE') {
+    needUser();
+    const b = await env.DB.prepare('SELECT * FROM bookings WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That booking no longer exists.');
+    if (!isStaff(me)) {
+      if (b.captain_id !== me.id) fail(403, 'You can only cancel your own bookings.');
+      if (b.date < now.date || (b.date === now.date && b.start_time <= now.hm)) fail(400, 'This slot has already started, so it can no longer be cancelled.');
+    }
+    await env.DB.prepare('DELETE FROM bookings WHERE id = ?').bind(b.id).run();
+    return json({ ok: true });
+  }
+
+  // --- user accounts ---
+  const canManage = (target) => target.role === 'captain' ? isStaff(me) : target.role === 'admin' ? me.role === 'ceo' : false;
+  if (path === '/api/users' && method === 'GET') {
+    needStaff();
+    const roles = me.role === 'ceo' ? ['captain', 'admin'] : ['captain'];
+    const { results } = await env.DB.prepare(
+      `SELECT u.id, u.username, u.role, u.team, u.phone, u.created_at,
+         (SELECT reason FROM bans WHERE user_id = u.id ORDER BY id DESC LIMIT 1) AS ban_reason
+       FROM users u WHERE u.role IN (${roles.map(() => '?').join(',')}) ORDER BY u.role, u.username COLLATE NOCASE`).bind(...roles).all();
+    return json({ users: results });
+  }
+  if (path === '/api/users' && method === 'POST') {
+    needStaff();
+    const body = await readBody(request);
+    const role = body.role === 'admin' ? 'admin' : 'captain';
+    if (role === 'admin' && me.role !== 'ceo') fail(403, 'Only the CEO can create admin accounts.');
+    const name = username(body.username), pw = password(body.password);
+    const team = role === 'captain' ? text(body.team, 60, 'the team name') : null;
+    const phone = text(body.phone, 20, 'phone number', false) || null;
+    const { salt, hash } = await hashPassword(pw);
+    try {
+      await env.DB.prepare('INSERT INTO users (username, role, team, phone, pass_salt, pass_hash, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(name, role, team, phone, salt, hash, Date.now(), me.id).run();
+    } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'That username is already taken.'); throw e; }
+    return json({ ok: true });
+  }
+  if ((m = path.match(/^\/api\/users\/(\d+)$/))) {
+    needStaff();
+    const target = await env.DB.prepare('SELECT id, username, role FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
+    if (!canManage(target)) fail(403, target.role === 'ceo' ? 'The CEO account can only be changed by the CEO, from Account.' : 'Only the CEO can change admin accounts.');
+    if (method === 'PUT') {
+      const body = await readBody(request);
+      const stmts = [];
+      if (body.password !== undefined) {
+        const { salt, hash } = await hashPassword(password(body.password));
+        stmts.push(env.DB.prepare('UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?').bind(salt, hash, target.id));
+        stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id));
+      }
+      if (target.role === 'captain' && body.team !== undefined) stmts.push(env.DB.prepare('UPDATE users SET team = ? WHERE id = ?').bind(text(body.team, 60, 'the team name'), target.id));
+      if (body.phone !== undefined) stmts.push(env.DB.prepare('UPDATE users SET phone = ? WHERE id = ?').bind(text(body.phone, 20, 'phone number', false) || null, target.id));
+      if (!stmts.length) fail(400, 'Nothing to change.');
+      await env.DB.batch(stmts);
+      return json({ ok: true });
+    }
+    if (method === 'DELETE') {
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id),
+        env.DB.prepare('DELETE FROM users WHERE id = ?').bind(target.id),
+      ]);
+      return json({ ok: true });
+    }
+  }
+
+  // --- bans ---
+  if (path === '/api/bans' && method === 'GET') {
+    needStaff();
+    const { results } = await env.DB.prepare(
+      `SELECT b.id, b.user_id, b.name, b.reason, b.created_at, u.username, c.username AS banned_by
+       FROM bans b LEFT JOIN users u ON u.id = b.user_id LEFT JOIN users c ON c.id = b.created_by ORDER BY b.id DESC`).all();
+    return json({ bans: results });
+  }
+  if (path === '/api/bans' && method === 'POST') {
+    needStaff();
+    const body = await readBody(request);
+    const reason = text(body.reason, 300, 'a reason');
+    let userId = null, name;
+    if (body.user_id) {
+      const u = await env.DB.prepare(`SELECT id, username, team FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.user_id)).first() || fail(400, 'That captain no longer exists.');
+      userId = u.id; name = u.team ? `${u.team} (${u.username})` : u.username;
+    } else name = text(body.name, 60, "the player's name");
+    await env.DB.prepare('INSERT INTO bans (user_id, name, reason, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(userId, name, reason, me.id, Date.now()).run();
+    return json({ ok: true });
+  }
+  if ((m = path.match(/^\/api\/bans\/(\d+)$/)) && method === 'DELETE') {
+    needStaff();
+    await env.DB.prepare('DELETE FROM bans WHERE id = ?').bind(Number(m[1])).run();
+    return json({ ok: true });
+  }
+
+  fail(404, 'Not found.');
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    try {
+      return await api(request, env, url);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message, ...(e.extra || {}) }, e.status);
+      console.error(e);
+      return json({ error: 'Something went wrong on the server. Please try again.' }, 500);
+    }
+  },
+};

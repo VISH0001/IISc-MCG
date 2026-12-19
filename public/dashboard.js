@@ -1,0 +1,434 @@
+// Dashboard after logging in. What you see depends on your role: CEO, admin or captain.
+{
+  const { esc, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, addDays } = MCG;
+  const $ = (id) => document.getElementById(id);
+  const panel = $('panel');
+  let me = null, myBan = null, seq = 0;
+
+  const TABS = {
+    captain: [['book', 'Book a slot'], ['mine', 'My bookings'], ['account', 'Account']],
+    admin: [['bookings', 'Bookings'], ['slots', 'Slots'], ['window', 'Booking window'], ['captains', 'Captains'], ['bans', 'Bans'], ['account', 'Account']],
+    ceo: [['bookings', 'Bookings'], ['slots', 'Slots'], ['window', 'Booking window'], ['captains', 'Captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['account', 'Account']],
+  };
+  const ROLE = { ceo: 'CEO', admin: 'Admin', captain: 'Captain' };
+  const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
+
+  const tabs = () => TABS[me.role];
+  const current = () => { const h = location.hash.slice(1); return tabs().some(([k]) => k === h) ? h : tabs()[0][0]; };
+  const fields = (form) => Object.fromEntries(new FormData(form));
+  const isOver = (date, start) => { const n = nowIST(); return date < n.date || (date === n.date && start <= n.hm); };
+
+  // Runs an action, keeps its button disabled meanwhile, and shows any error.
+  async function run(btn, fn) {
+    if (btn) btn.disabled = true;
+    try { await fn(); }
+    catch (e) { if (e.status === 401) return location.replace('/login'); toast(e.message, true); }
+    finally { if (btn && btn.isConnected) btn.disabled = false; }
+  }
+
+  async function show() {
+    const my = ++seq;
+    const cur = current();
+    $('tabs').innerHTML = tabs().map(([k, label]) => `<a href="#${k}"${k === cur ? ' aria-current="page"' : ''}>${esc(label)}</a>`).join('');
+    panel.onclick = panel.onsubmit = panel.onchange = null;
+    try {
+      const html = await VIEWS[cur].load();
+      if (my !== seq) return; // another tab was chosen meanwhile
+      panel.innerHTML = html;
+      VIEWS[cur].bind && VIEWS[cur].bind();
+    } catch (e) {
+      if (e.status === 401) return location.replace('/login');
+      if (my === seq) panel.innerHTML = `<p class="notice bad">${esc(e.message)}</p>`;
+    }
+  }
+  const refresh = () => show();
+
+  // ---------- captain: book a slot ----------
+  let bookData = null;
+  const book = {
+    async load() {
+      const [s, mine, meR] = await Promise.all([api('/api/schedule?days=62'), api('/api/bookings'), api('/api/me')]);
+      myBan = meR.ban; bookData = s;
+      const b = s.booking, used = mine.bookings.length;
+      const canBook = b.state === 'open' && !myBan && used < b.per_team;
+      let notes = '';
+      if (myBan) notes += `<p class="notice bad">Your team is banned from booking. Reason: ${esc(myBan.reason)}</p>`;
+      if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))} Your team can have ${b.per_team} upcoming ${b.per_team === 1 ? 'booking' : 'bookings'} at a time, and you have ${used}.</p>`;
+      else notes += `<p class="notice wait">${esc(bookingLine(b))}</p>`;
+      const lastDay = b.state === 'open' || b.state === 'scheduled' ? (b.until || s.today) : addDays(s.today, 6);
+      const days = s.days.filter((d) => d.date <= lastDay && d.slots.length);
+      const groups = days.map((d) => `<section class="daygroup"><h3>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h3><ul class="list">${
+        d.slots.map((sl) => {
+          const over = isOver(d.date, sl.start);
+          const mineB = sl.booking && sl.booking.captain_id === me.id;
+          let right, cls = '';
+          if (mineB) { cls = 'mine'; right = '<span class="badge ok">Your booking</span>'; }
+          else if (sl.booking) { cls = 'booked'; right = `<span>${esc(sl.booking.team)}</span>`; }
+          else if (over) { cls = 'over'; right = '<span class="sub">Over</span>'; }
+          else right = `<button class="btn primary small" data-act="book" data-date="${esc(d.date)}" data-slot="${sl.slot_id}"${canBook && sl.slot_id ? '' : ' disabled'}>Book</button>`;
+          return `<li class="item ${cls}"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)}</span></div><div class="acts">${right}</div></li>`;
+        }).join('')}</ul></section>`).join('');
+      return `<h2>Book a slot</h2>${notes}${groups || '<p class="empty-note">There are no slots to show yet.</p>'}`;
+    },
+    bind() {
+      panel.onclick = (e) => {
+        const btn = e.target.closest('[data-act="book"]');
+        if (!btn) return;
+        run(btn, async () => {
+          await api('/api/bookings', { method: 'POST', body: { date: btn.dataset.date, slot_id: Number(btn.dataset.slot) } });
+          toast('Booked! It now shows on the public schedule.');
+          refresh();
+        });
+      };
+    },
+  };
+
+  // ---------- captain: my bookings ----------
+  const mine = {
+    async load() {
+      const n = nowIST();
+      const r = await api(`/api/bookings?from=${n.date}&to=${addDays(n.date, 120)}`);
+      const items = r.bookings.map((b) => `<li class="item mine"><div class="main"><b>${esc(fmtDay(b.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</b>
+        <span class="sub">${esc(range(b.start, b.end))}${b.label ? ' · ' + esc(b.label) : ''}</span></div>
+        <div class="acts">${isOver(b.date, b.start) ? '<span class="sub">Started</span>' : `<button class="btn danger small" data-act="cancel" data-id="${b.id}">Cancel</button>`}</div></li>`).join('');
+      return `<h2>My bookings</h2><p class="hint">Your team's upcoming bookings. You can cancel a booking any time before it starts.</p>
+        ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">You have no upcoming bookings. Go to <a href="#book">Book a slot</a>.</p>'}`;
+    },
+    bind() {
+      panel.onclick = (e) => {
+        const btn = e.target.closest('[data-act="cancel"]');
+        if (!btn || !confirm('Cancel this booking? The slot will be free for other teams.')) return;
+        run(btn, async () => { await api(`/api/bookings/${btn.dataset.id}`, { method: 'DELETE' }); toast('Booking cancelled'); refresh(); });
+      };
+    },
+  };
+
+  // ---------- everyone: account ----------
+  const account = {
+    async load() {
+      return `<h2>Account</h2>
+        <p class="hint">Logged in as <b>${esc(me.username)}</b> (${ROLE[me.role]})${me.team ? ` · Team: ${esc(me.team)}` : ''}</p>
+        <form class="card stack-gap" data-form="password" style="max-width:520px" novalidate>
+          <h3 style="margin:0">Change your password</h3>
+          <label class="f">Current password<input name="current" type="password" autocomplete="current-password" required></label>
+          <label class="f">New password<input name="next" type="password" autocomplete="new-password" minlength="4" required></label>
+          <label class="f">New password again<input name="again" type="password" autocomplete="new-password" required></label>
+          <button class="btn primary" type="submit">Change password</button>
+        </form>`;
+    },
+    bind() {
+      panel.onsubmit = (e) => {
+        e.preventDefault();
+        const f = fields(e.target), btn = e.target.querySelector('button');
+        if (f.next.length < 4) return toast('The new password must be at least 4 characters.', true);
+        if (f.next !== f.again) return toast('The two new passwords do not match.', true);
+        run(btn, async () => { await api('/api/me/password', { method: 'POST', body: { current: f.current, next: f.next } }); e.target.reset(); toast('Password changed'); });
+      };
+    },
+  };
+
+  // ---------- staff: bookings ----------
+  let bookRange = 14;
+  const bookings = {
+    async load() {
+      const [s, u] = await Promise.all([api(`/api/schedule?days=${bookRange}`), api('/api/users')]);
+      const caps = u.users.filter((x) => x.role === 'captain');
+      const capName = Object.fromEntries(caps.map((c) => [c.id, c.username]));
+      const options = '<option value="">Other team (type the name below)</option>' + caps.map((c) =>
+        `<option value="${c.id}">${esc(c.team || c.username)} (${esc(c.username)})${c.ban_reason ? ' – banned' : ''}</option>`).join('');
+      const groups = s.days.filter((d) => d.slots.length).map((d) => `<section class="daygroup"><h3>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h3><ul class="list">${
+        d.slots.map((sl) => {
+          const over = isOver(d.date, sl.start);
+          if (sl.booking) {
+            const who = sl.booking.captain_id ? `Booked by captain ${esc(capName[sl.booking.captain_id] || '(deleted)')}` : 'Booked by admin';
+            return `<li class="item booked${over ? ' over' : ''}"><div class="main"><b>${esc(range(sl.start, sl.end))} · ${esc(sl.booking.team)}</b><span class="sub">${esc(sl.label)}${sl.label ? ' · ' : ''}${who}</span></div>
+              <div class="acts"><button class="btn danger small" data-act="cancel" data-id="${sl.booking.id}">Cancel</button></div></li>`;
+          }
+          if (over) return `<li class="item over"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)} · Not booked</span></div></li>`;
+          return `<li class="item"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)} · Open</span></div>
+            <div class="acts"><button class="btn small" data-act="open" type="button">Book for a team</button></div>
+            <form class="grid-form" data-form="adminbook" data-date="${esc(d.date)}" data-slot="${sl.slot_id}" style="flex:1 1 100%" hidden novalidate>
+              <label class="f">Team<select name="captain_id">${options}</select></label>
+              <label class="f">Team name (if not in the list)<input name="team" maxlength="60"></label>
+              <button class="btn primary" type="submit">Confirm booking</button>
+            </form></li>`;
+        }).join('')}</ul></section>`).join('');
+      return `<h2>Bookings</h2><p class="hint">${esc(bookingLine(s.booking))} Book a slot for any team, or cancel a booking.</p>
+        <div class="chooser">${[7, 14, 30].map((n) => `<button type="button" data-range="${n}" aria-pressed="${n === bookRange}">Next ${n} days</button>`).join('')}</div>
+        ${groups || '<p class="empty-note">No slots yet. Add them under <a href="#slots">Slots</a>.</p>'}`;
+    },
+    bind() {
+      panel.onclick = (e) => {
+        const r = e.target.closest('[data-range]');
+        if (r) { bookRange = Number(r.dataset.range); return refresh(); }
+        const open = e.target.closest('[data-act="open"]');
+        if (open) { const form = open.closest('.item').querySelector('form'); form.hidden = !form.hidden; return; }
+        const btn = e.target.closest('[data-act="cancel"]');
+        if (btn && confirm('Cancel this booking?')) run(btn, async () => { await api(`/api/bookings/${btn.dataset.id}`, { method: 'DELETE' }); toast('Booking cancelled'); refresh(); });
+      };
+      panel.onsubmit = (e) => {
+        e.preventDefault();
+        const form = e.target, f = fields(form);
+        if (!f.captain_id && !f.team.trim()) return toast('Choose a team or type a team name.', true);
+        run(form.querySelector('button'), async () => {
+          await api('/api/bookings', { method: 'POST', body: { date: form.dataset.date, slot_id: Number(form.dataset.slot), captain_id: f.captain_id ? Number(f.captain_id) : undefined, team: f.team } });
+          toast('Booked'); refresh();
+        });
+      };
+    },
+  };
+
+  // ---------- staff: weekly slots ----------
+  let slotDay = 1;
+  const slots = {
+    async load() {
+      const { slots: all } = await api('/api/slots');
+      const count = (d) => all.filter((s) => s.weekday === d).length;
+      const day = all.filter((s) => s.weekday === slotDay);
+      const items = day.map((s) => `<li class="item"><div class="main"><b>${esc(range(s.start, s.end))}</b><span class="sub">${esc(s.label) || 'No name'}</span></div>
+        <div class="acts"><button class="btn small" data-act="edit" type="button">Edit</button><button class="btn danger small" data-act="del" data-id="${s.id}" type="button">Delete</button></div>
+        <form class="grid-form" data-form="edit" data-id="${s.id}" style="flex:1 1 100%" hidden novalidate>
+          <label class="f">Slot name<input name="label" maxlength="40" value="${esc(s.label)}"></label>
+          <label class="f">Starts<input name="start" type="time" value="${esc(s.start)}" required></label>
+          <label class="f">Ends<input name="end" type="time" value="${esc(s.end === '24:00' ? '00:00' : s.end)}" required></label>
+          <button class="btn primary" type="submit">Save</button>
+        </form></li>`).join('');
+      const dayChecks = (name, checked) => `<div class="checks">${WEEK_ORDER.map((d) => `<label><input type="checkbox" name="${name}" value="${d}"${checked(d) ? ' checked' : ''}>${WEEKDAYS[d].slice(0, 3)}</label>`).join('')}</div>`;
+      return `<h2>Slots</h2>
+        <p class="hint">Slots repeat every week on their day, for all future dates, until you change them. Bookings already made keep their times.</p>
+        <div class="chooser">${WEEK_ORDER.map((d) => `<button type="button" data-day="${d}" aria-pressed="${d === slotDay}">${WEEKDAYS[d].slice(0, 3)} (${count(d)})</button>`).join('')}</div>
+        <h3>${WEEKDAYS[slotDay]} slots</h3>
+        ${items ? `<ul class="list">${items}</ul>` : `<p class="empty-note">No slots on ${WEEKDAYS[slotDay]} yet.</p>`}
+        <form class="card stack-gap" data-form="add" style="margin-top:20px" novalidate>
+          <h3 style="margin:0">Add a slot</h3>
+          <div class="grid-form">
+            <label class="f">Slot name (optional)<input name="label" maxlength="40" placeholder="Morning"></label>
+            <label class="f">Starts<input name="start" type="time" required></label>
+            <label class="f">Ends<input name="end" type="time" required></label>
+          </div>
+          <div><p class="hint" style="margin:0 0 6px">On these days <button class="btn small" type="button" data-act="all">Every day</button></p>${dayChecks('days', (d) => d === slotDay)}</div>
+          <button class="btn primary" type="submit">Add slot</button>
+        </form>
+        ${count(slotDay) ? `<form class="card stack-gap" data-form="copy" style="margin-top:16px" novalidate>
+          <h3 style="margin:0">Copy ${WEEKDAYS[slotDay]}'s slots to other days</h3>
+          <p class="hint" style="margin:0">This replaces the slots on the days you choose.</p>
+          ${dayChecks('to', () => false).replace(`value="${slotDay}"`, `value="${slotDay}" disabled`)}
+          <button class="btn" type="submit">Copy slots</button>
+        </form>` : ''}`;
+    },
+    bind() {
+      panel.onclick = (e) => {
+        const d = e.target.closest('[data-day]');
+        if (d) { slotDay = Number(d.dataset.day); return refresh(); }
+        const ed = e.target.closest('[data-act="edit"]');
+        if (ed) { const f = ed.closest('.item').querySelector('form'); f.hidden = !f.hidden; return; }
+        if (e.target.closest('[data-act="all"]')) { panel.querySelectorAll('input[name="days"]').forEach((c) => (c.checked = true)); return; }
+        const del = e.target.closest('[data-act="del"]');
+        if (del && confirm('Delete this slot from every future week?')) run(del, async () => { await api(`/api/slots/${del.dataset.id}`, { method: 'DELETE' }); toast('Slot deleted'); refresh(); });
+      };
+      panel.onsubmit = (e) => {
+        e.preventDefault();
+        const form = e.target, btn = form.querySelector('button[type="submit"]'), kind = form.dataset.form;
+        const f = fields(form);
+        if (kind === 'edit') return run(btn, async () => { await api(`/api/slots/${form.dataset.id}`, { method: 'PUT', body: f }); toast('Slot saved'); refresh(); });
+        if (kind === 'add') {
+          const weekdays = [...form.querySelectorAll('input[name="days"]:checked')].map((c) => Number(c.value));
+          return run(btn, async () => { await api('/api/slots', { method: 'POST', body: { ...f, weekdays } }); toast('Slot added'); refresh(); });
+        }
+        if (kind === 'copy') {
+          const to = [...form.querySelectorAll('input[name="to"]:checked')].map((c) => Number(c.value));
+          if (!to.length) return toast('Choose at least one day to copy to.', true);
+          if (!confirm(`Replace the slots on ${to.map((d) => WEEKDAYS[d]).join(', ')} with ${WEEKDAYS[slotDay]}'s slots?`)) return;
+          return run(btn, async () => { await api('/api/slots/copy', { method: 'POST', body: { from: slotDay, to } }); toast('Slots copied'); refresh(); });
+        }
+      };
+    },
+  };
+
+  // ---------- staff: booking window ----------
+  const bookingWindow = {
+    async load() {
+      const s = await api('/api/settings');
+      const n = nowIST();
+      const until = s.until || addDays(n.date, 13);
+      const later = s.state === 'scheduled' ? toLocalInput(s.open_at) : `${addDays(n.date, 1)}T09:00`;
+      return `<h2>Booking window</h2>
+        <p class="notice ${s.state === 'open' ? '' : 'wait'}">Now: ${esc(bookingLine(s))}${s.state === 'open' || s.state === 'scheduled' ? ` Each team can have ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'}.` : ''}</p>
+        <form class="card stack-gap" data-form="window" style="max-width:640px" novalidate>
+          <div><h3 style="margin:0 0 8px">When does booking open?</h3>
+          <div class="radios">
+            <label><input type="radio" name="mode" value="keep" checked>Keep as it is</label>
+            <label><input type="radio" name="mode" value="now">Open booking now</label>
+            <label><input type="radio" name="mode" value="later">Open booking at a set date and time</label>
+            <label class="f" style="margin-left:30px">Opens at (India time)<input name="open_at" type="datetime-local" value="${esc(later)}"></label>
+            <label><input type="radio" name="mode" value="closed">Close booking</label>
+          </div></div>
+          <label class="f">Teams can book dates up to and including<input name="until" type="date" min="${esc(n.date)}" value="${esc(until)}" required></label>
+          <label class="f">Slots per team (upcoming bookings each team can hold at once)<input name="per_team" type="number" min="1" max="50" step="1" value="${s.per_team}" required></label>
+          <button class="btn primary" type="submit">Save</button>
+        </form>`;
+    },
+    bind() {
+      panel.onchange = (e) => { if (e.target.name === 'open_at') panel.querySelector('input[value="later"]').checked = true; };
+      panel.onsubmit = (e) => {
+        e.preventDefault();
+        const f = fields(e.target);
+        run(e.target.querySelector('button'), async () => {
+          await api('/api/settings', { method: 'PUT', body: { mode: f.mode, open_at: f.open_at, until: f.until, per_team: Number(f.per_team) } });
+          toast('Booking window saved'); refresh();
+        });
+      };
+    },
+  };
+
+  // ---------- staff: captains ----------
+  const captains = {
+    async load() {
+      const { users } = await api('/api/users');
+      const caps = users.filter((u) => u.role === 'captain');
+      const items = caps.map((c) => `<li class="item"><div class="main"><b>${esc(c.team || '(no team name)')}${c.ban_reason ? '<span class="badge">Banned</span>' : ''}</b>
+        <span class="sub">Username: ${esc(c.username)}${c.phone ? ' · ' + esc(c.phone) : ''}</span></div>
+        <div class="acts">
+          <button class="btn small" data-act="pw" data-id="${c.id}" data-name="${esc(c.username)}" type="button">New password</button>
+          <button class="btn small" data-act="team" data-id="${c.id}" data-team="${esc(c.team)}" type="button">Rename team</button>
+          ${c.ban_reason ? '' : `<button class="btn small" data-act="ban" data-id="${c.id}" data-name="${esc(c.team || c.username)}" type="button">Ban</button>`}
+          <button class="btn danger small" data-act="del" data-id="${c.id}" data-name="${esc(c.username)}" type="button">Delete</button>
+        </div></li>`).join('');
+      return `<h2>Captains</h2><p class="hint">Create a login for each team captain. Captains can book slots for their team.</p>
+        <form class="card stack-gap" data-form="create" novalidate>
+          <h3 style="margin:0">New captain login</h3>
+          <div class="grid-form">
+            <label class="f">Team name<input name="team" maxlength="60" required></label>
+            <label class="f">Username<input name="username" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
+            <label class="f">Password<input name="password" type="text" autocomplete="off" minlength="4" required></label>
+            <label class="f">Phone (optional)<input name="phone" type="tel" maxlength="20"></label>
+          </div>
+          <button class="btn primary" type="submit">Create captain login</button>
+        </form>
+        <h3>All captains (${caps.length})</h3>
+        ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">No captains yet.</p>'}`;
+    },
+    bind() {
+      panel.onsubmit = (e) => {
+        e.preventDefault();
+        const f = fields(e.target);
+        run(e.target.querySelector('button'), async () => {
+          await api('/api/users', { method: 'POST', body: { ...f, role: 'captain' } });
+          toast(`Captain login created for ${f.team}`); refresh();
+        });
+      };
+      panel.onclick = (e) => usersClick(e, 'captain');
+    },
+  };
+
+  // Shared buttons on the captain and admin lists.
+  function usersClick(e) {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const { act, id, name } = btn.dataset;
+    if (act === 'pw') {
+      const pw = prompt(`New password for ${name} (at least 4 characters):`);
+      if (pw === null) return;
+      return run(btn, async () => { await api(`/api/users/${id}`, { method: 'PUT', body: { password: pw } }); toast(`Password changed for ${name}`); });
+    }
+    if (act === 'team') {
+      const team = prompt('New team name:', btn.dataset.team || '');
+      if (team === null) return;
+      return run(btn, async () => { await api(`/api/users/${id}`, { method: 'PUT', body: { team } }); toast('Team renamed'); refresh(); });
+    }
+    if (act === 'ban') {
+      const reason = prompt(`Why is ${name} being banned?`);
+      if (reason === null) return;
+      return run(btn, async () => { await api('/api/bans', { method: 'POST', body: { user_id: Number(id), reason } }); toast(`${name} banned`); refresh(); });
+    }
+    if (act === 'del' && confirm(`Delete the login for ${name}? Their existing bookings stay on the schedule.`)) {
+      return run(btn, async () => { await api(`/api/users/${id}`, { method: 'DELETE' }); toast('Login deleted'); refresh(); });
+    }
+  }
+
+  // ---------- staff: bans ----------
+  const bans = {
+    async load() {
+      const [{ bans: list }, { users }] = await Promise.all([api('/api/bans'), api('/api/users')]);
+      const caps = users.filter((u) => u.role === 'captain' && !u.ban_reason);
+      const items = list.map((b) => `<li class="item"><div class="main"><b>${esc(b.name)}${b.user_id ? ' <span class="sub">(captain login)</span>' : ''}</b>
+        <span class="sub">Reason: ${esc(b.reason)}</span>
+        <span class="sub" style="display:block">Banned${b.banned_by ? ' by ' + esc(b.banned_by) : ''} on ${esc(new Date(b.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }))}</span></div>
+        <div class="acts"><button class="btn small" data-act="unban" data-id="${b.id}" type="button">Unban</button></div></li>`).join('');
+      return `<h2>Bans</h2><p class="hint">A banned captain can still log in but cannot book. You can also keep a list of banned players by name.</p>
+        <form class="card stack-gap" data-form="ban" novalidate>
+          <h3 style="margin:0">Ban a team or player</h3>
+          <div class="grid-form">
+            <label class="f">Captain's team<select name="user_id"><option value="">A player (type the name below)</option>${caps.map((c) => `<option value="${c.id}">${esc(c.team || c.username)} (${esc(c.username)})</option>`).join('')}</select></label>
+            <label class="f">Player's name (if not a captain)<input name="name" maxlength="60"></label>
+          </div>
+          <label class="f">Reason<textarea name="reason" maxlength="300" required></textarea></label>
+          <button class="btn primary" type="submit">Ban</button>
+        </form>
+        <h3>Banned (${list.length})</h3>
+        ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">Nobody is banned.</p>'}`;
+    },
+    bind() {
+      panel.onsubmit = (e) => {
+        e.preventDefault();
+        const f = fields(e.target);
+        if (!f.user_id && !f.name.trim()) return toast("Choose a captain's team or type a player's name.", true);
+        run(e.target.querySelector('button'), async () => {
+          await api('/api/bans', { method: 'POST', body: { user_id: f.user_id ? Number(f.user_id) : undefined, name: f.name, reason: f.reason } });
+          toast('Banned'); refresh();
+        });
+      };
+      panel.onclick = (e) => {
+        const btn = e.target.closest('[data-act="unban"]');
+        if (btn && confirm('Lift this ban?')) run(btn, async () => { await api(`/api/bans/${btn.dataset.id}`, { method: 'DELETE' }); toast('Ban lifted'); refresh(); });
+      };
+    },
+  };
+
+  // ---------- CEO: admins ----------
+  const admins = {
+    async load() {
+      const { users } = await api('/api/users');
+      const list = users.filter((u) => u.role === 'admin');
+      const items = list.map((a) => `<li class="item"><div class="main"><b>${esc(a.username)}</b><span class="sub">Admin</span></div>
+        <div class="acts"><button class="btn small" data-act="pw" data-id="${a.id}" data-name="${esc(a.username)}" type="button">New password</button>
+        <button class="btn danger small" data-act="del" data-id="${a.id}" data-name="${esc(a.username)}" type="button">Delete</button></div></li>`).join('');
+      return `<h2>Admins</h2><p class="hint">Only the CEO can see this. Admins can do everything except manage other admins.</p>
+        <form class="card stack-gap" data-form="create" novalidate>
+          <h3 style="margin:0">New admin</h3>
+          <div class="grid-form">
+            <label class="f">Username<input name="username" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
+            <label class="f">Password<input name="password" type="text" autocomplete="off" minlength="4" required></label>
+          </div>
+          <button class="btn primary" type="submit">Create admin</button>
+        </form>
+        <h3>All admins (${list.length})</h3>
+        ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">No admins yet.</p>'}`;
+    },
+    bind() {
+      panel.onsubmit = (e) => {
+        e.preventDefault();
+        const f = fields(e.target);
+        run(e.target.querySelector('button'), async () => { await api('/api/users', { method: 'POST', body: { ...f, role: 'admin' } }); toast(`Admin ${f.username} created`); refresh(); });
+      };
+      panel.onclick = (e) => usersClick(e);
+    },
+  };
+
+  const VIEWS = { book, mine, account, bookings, slots, window: bookingWindow, captains, bans, admins };
+
+  addEventListener('hashchange', show);
+  $('logout').addEventListener('click', () => run($('logout'), async () => { await api('/api/logout', { method: 'POST' }); location.replace('/login'); }));
+
+  (async () => {
+    try {
+      const r = await api('/api/me');
+      if (!r.user) return location.replace('/login');
+      me = r.user; myBan = r.ban;
+      $('who').innerHTML = `${esc(me.username)}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`;
+      show();
+    } catch (e) {
+      panel.innerHTML = `<p class="notice bad">${esc(e.message)}</p>`;
+    }
+  })();
+}

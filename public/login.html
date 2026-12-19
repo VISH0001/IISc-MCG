@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in · IISc Main Cricket Ground</title>
+  <meta name="theme-color" content="#0d4a2a">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="login-page">
+    <div class="glass login-card">
+      <p class="kicker">IISc Main Cricket Ground</p>
+      <h1>Log in</h1>
+      <form id="loginForm" novalidate>
+        <label class="f">Username
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <label class="f">Password
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <p class="form-error" id="err" role="alert"></p>
+        <button class="btn primary" id="go" type="submit">Log in</button>
+        <a class="back" href="/">← Back to the schedule</a>
+      </form>
+    </div>
+  </main>
+  <script src="lib.js"></script>
+  <script>
+  {
+    const $ = (id) => document.getElementById(id);
+    MCG.api('/api/me').then((r) => { if (r.user) location.replace('/dashboard'); }).catch(() => {});
+    $('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('err').textContent = '';
+      const username = $('username').value.trim(), password = $('password').value;
+      if (!username || !password) { $('err').textContent = 'Please enter your username and password.'; return; }
+      $('go').disabled = true; $('go').textContent = 'Logging in…';
+      try {
+        await MCG.api('/api/login', { method: 'POST', body: { username, password } });
+        location.replace('/dashboard');
+      } catch (x) {
+        $('err').textContent = x.message;
+        $('go').disabled = false; $('go').textContent = 'Log in';
+        $('password').value = ''; $('password').focus();
+      }
+    });
+  }
+  </script>
+</body>
+</html>

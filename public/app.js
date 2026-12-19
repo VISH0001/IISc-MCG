@@ -1,87 +1,59 @@
-// ===== Settings: change these to match your ground =====
+// ===== Venue details shown on the public page =====
 const VENUE = {
   name: 'IISc Main Cricket Ground',
   address: 'Indian Institute of Science, Bengaluru',
   phone: '', // add a contact number here to show it on the page
 };
 
-// One ground. These slot times are samples until the real ones are set.
-// Prices are optional: add price and weekendPrice to a slot to show them.
-const GROUNDS = [
-  { id: 'main', name: 'Main ground', slots: [
-    { id: 's1', label: 'Morning', start: '06:00', end: '09:00' },
-    { id: 's2', label: 'Late morning', start: '09:00', end: '12:00' },
-    { id: 's3', label: 'Afternoon', start: '13:00', end: '16:00' },
-    { id: 's4', label: 'Evening', start: '16:00', end: '19:00' },
-  ] },
-];
-
-// Sample team names, only used until the real booking database is connected.
-const SAMPLE_TEAMS = ['Morning Strikers XI', 'Riverside Royals', 'Night Owls CC', 'Team Falcons', 'Sunday Warriors', 'Friday Smashers', 'Blue Tigers', 'Old Boys XI'];
-
-// ===== Page code =====
+// ===== Public schedule: reads the real slots and bookings from the server =====
 {
+  const { esc, t12, fmtDay, api, bookingLine } = MCG;
   const $ = (id) => document.getElementById(id);
-  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const pad = (n) => String(n).padStart(2, '0');
-  const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-  const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
-  const today = () => iso(new Date());
-  const nowHM = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-  const isWeekend = (s) => [0, 6].includes(parse(s).getDay());
-  const money = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
-  const t12 = (t) => { let [h, m] = t.split(':').map(Number); const ap = h >= 12 && h < 24 ? 'PM' : 'AM'; h = h % 12 || 12; return h + (m ? ':' + pad(m) : '') + ' ' + ap; };
-  const fmtDay = (s, o) => parse(s).toLocaleDateString('en-IN', o);
-
-  // Stand-in for real bookings: picks a team for some slots, the same way every time.
-  const hash = (s) => { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
-  const sampleTeam = (gid, date, sid) => { const h = hash(gid + date + sid); return h % 10 < 4 ? SAMPLE_TEAMS[h % SAMPLE_TEAMS.length] : null; };
-
-  const state = { ground: GROUNDS[0].id, date: today() };
-  const ground = () => GROUNDS.find((g) => g.id === state.ground) || GROUNDS[0];
-
-  function slotStatus(g, date, s) {
-    const team = sampleTeam(g.id, date, s.id);
-    if (team) return { kind: 'booked', text: team };
-    const td = today();
-    if (date < td || (date === td && s.start <= nowHM())) return { kind: 'over', text: 'Not booked' };
-    return { kind: 'open', text: 'Open' };
-  }
+  const state = { date: null, data: null };
 
   function render() {
-    const g = ground(), td = today();
+    const data = state.data;
+    if (!data) return;
+    const td = data.today;
+    if (!state.date || !data.days.some((d) => d.date === state.date)) state.date = td;
 
-    // The ground switch only appears when there is more than one ground.
-    $('grounds').innerHTML = GROUNDS.length < 2 ? '' : GROUNDS.map((x) =>
-      `<button type="button" data-g="${esc(x.id)}" aria-pressed="${x.id === g.id}">${esc(x.name)}</button>`).join('');
-
-    $('days').innerHTML = [0, 1, 2, 3, 4, 5, 6].map((i) => {
-      const d = addDays(td, i);
-      const booked = g.slots.filter((s) => sampleTeam(g.id, d, s.id)).length / g.slots.length;
-      const label = fmtDay(d, { weekday: 'long', day: 'numeric', month: 'long' });
-      return `<button type="button" data-d="${d}" aria-pressed="${d === state.date}" aria-label="${esc(label)}, ${Math.round(booked * 100)}% booked">
-        <small>${i === 0 ? 'Today' : esc(fmtDay(d, { weekday: 'short' }))}</small><b>${parse(d).getDate()}</b><i style="width:${booked * 100}%"></i></button>`;
+    $('days').innerHTML = data.days.map((d, i) => {
+      const n = d.slots.length, booked = d.slots.filter((s) => s.booking).length;
+      const f = n ? booked / n : 0;
+      const label = fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' });
+      return `<button type="button" data-d="${esc(d.date)}" aria-pressed="${d.date === state.date}" aria-label="${esc(label)}, ${booked} of ${n} slots booked">
+        <small>${i === 0 ? 'Today' : esc(fmtDay(d.date, { weekday: 'short' }))}</small><b>${MCG.parse(d.date).getDate()}</b><i style="width:${f * 100}%"></i></button>`;
     }).join('');
 
-    const weekend = isWeekend(state.date);
-    const priced = g.slots.some((s) => s.price != null);
+    const day = data.days.find((d) => d.date === state.date);
     $('dayh').textContent = fmtDay(state.date, { weekday: 'long', day: 'numeric', month: 'long' });
     let open = 0;
-    $('slots').innerHTML = g.slots.map((s) => {
-      const st = slotStatus(g, state.date, s);
-      if (st.kind === 'open') open++;
-      const price = weekend ? (s.weekendPrice ?? s.price) : s.price;
-      return `<li class="slot ${st.kind}">
+    $('slots').innerHTML = day.slots.map((s) => {
+      const over = state.date < td || (state.date === td && s.start <= data.now);
+      const kind = s.booking ? 'booked' : over ? 'over' : 'open';
+      if (kind === 'open') open++;
+      const text = s.booking ? s.booking.team : over ? 'Not booked' : 'Open';
+      return `<li class="slot ${kind}">
         <span class="tm">${esc(t12(s.start))} – ${esc(t12(s.end))}</span>
-        ${price != null ? `<span class="pr">${money(price)}</span>` : ''}
         <span class="lb">${esc(s.label)}</span>
-        <span class="st">${esc(st.text)}</span></li>`;
-    }).join('');
-    $('summary').textContent = `${open} of ${g.slots.length} slots open${weekend && priced ? ' · weekend prices' : ''}`;
+        <span class="st">${esc(text)}</span></li>`;
+    }).join('') || '<li class="empty">No slots on this day.</li>';
+    $('summary').textContent = day.slots.length ? `${open} of ${day.slots.length} slots open` : '';
+    const line = bookingLine(data.booking);
+    $('status').textContent = line;
+    $('status').className = 'status ' + data.booking.state;
+    $('status').hidden = !line;
   }
 
-  $('grounds').addEventListener('click', (e) => { const b = e.target.closest('[data-g]'); if (b) { state.ground = b.dataset.g; render(); } });
+  async function load() {
+    try {
+      state.data = await api('/api/schedule?days=7');
+      render();
+    } catch (e) {
+      $('slots').innerHTML = `<li class="empty">${esc(e.message)}</li>`;
+    }
+  }
+
   $('days').addEventListener('click', (e) => { const b = e.target.closest('[data-d]'); if (b) { state.date = b.dataset.d; render(); } });
 
   document.title = `${VENUE.name} · Slot schedule`;
@@ -90,5 +62,10 @@ const SAMPLE_TEAMS = ['Morning Strikers XI', 'Riverside Royals', 'Night Owls CC'
   $('addr').textContent = VENUE.address;
   const tel = VENUE.phone.replace(/[^\d+]/g, '');
   $('fcontact').innerHTML = esc(VENUE.address) + (tel ? ` · <a href="tel:${esc(tel)}">${esc(VENUE.phone)}</a>` : '');
-  render();
+
+  // Someone already logged in gets a shortcut to their dashboard.
+  api('/api/me').then((r) => { if (r.user) { $('loginBtn').textContent = 'Dashboard'; $('loginBtn').href = '/dashboard'; } }).catch(() => {});
+  load();
+  // Keep the page fresh if it stays open.
+  setInterval(() => { if (!document.hidden) load(); }, 60000);
 }

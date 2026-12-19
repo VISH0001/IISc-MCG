@@ -20,6 +20,7 @@
         <h1 id="venue">IISc Main Cricket Ground</h1>
         <p id="addr" class="addr"></p>
       </div>
+      <a class="glass login-btn" id="loginBtn" href="/login">Log in</a>
       <div class="glass picker">
         <div class="chips" id="grounds" role="group" aria-label="Choose ground"></div>
         <div class="days" id="days" role="group" aria-label="Choose day"></div>
@@ -28,6 +29,7 @@
   </header>
 
   <main class="wrap">
+    <p class="status" id="status" hidden></p>
     <div class="dayline">
       <h2 id="dayh"></h2>
       <p id="summary" class="summary"></p>
@@ -37,18 +39,18 @@
       <span><i class="dot booked"></i>Booked</span>
       <span><i class="dot over"></i>Over</span>
     </div>
-    <ul class="slots" id="slots"></ul>
-    <p class="sample">The slot times and bookings shown here are samples for preview. The real schedule will appear once slots are set and the booking system is connected.</p>
+    <ul class="slots" id="slots"><li class="empty">Loading the schedule…</li></ul>
   </main>
 
   <footer class="ft">
     <div class="wrap">
       <strong id="fvenue">IISc Main Cricket Ground</strong>
       <span id="fcontact"></span>
-      <span>Online booking is coming soon.</span>
+      <span>Team captains can <a href="/login">log in</a> to book slots.</span>
     </div>
   </footer>
 
+  <script src="lib.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
