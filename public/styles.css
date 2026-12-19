@@ -321,3 +321,5 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 /* First-login details */
 .confirm-card { max-width: 640px; margin: 8px auto 0; }
 .picker-box a { color: inherit; font-weight: 700; text-underline-offset: 3px; }
+.checks input[type="radio"] { width: 18px; height: 18px; min-height: 0; padding: 0; }
+.checks.desig label:has(input:checked) { border-color: var(--field); background: var(--soft); }

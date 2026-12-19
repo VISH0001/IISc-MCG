@@ -303,12 +303,11 @@
       const q = playerQ.trim().toLowerCase();
       const list = players.list.filter((p) => !q || `${p.name} ${p.department}`.toLowerCase().includes(q));
       panel.querySelector('[data-shown]').textContent = `${list.length} of ${players.list.length} players`;
-      const ID = { sr: 'SR No.', gymkhana: 'Gymkhana No.', na: 'NA' };
       panel.querySelector('[data-players]').innerHTML = list.slice(0, 300).map((p) => `<li class="item${p.ban ? ' over-due' : ''}" data-pid="${p.id}"><div class="main">
           <b>${esc(p.name)}${p.ban ? '<span class="badge">Banned</span>' : ''}</b>
           <span class="sub">${esc(p.department)}</span>
           <span class="sub" style="display:block"><a href="mailto:${esc(p.email)}">${esc(p.email)}</a> · <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
-          ${staff ? `<span class="sub" style="display:block">${esc(ID[p.id_type])}${p.id_number ? ': ' + esc(p.id_number) : ''}${p.added_by ? ` · registered by ${esc(p.added_by)}` : ''}</span>` : ''}
+          <span class="sub" style="display:block">${esc(MCG.designationName(p) || 'Designation not set')}${staff && p.id_number ? ` · ${p.id_type === 'sr' ? 'SR No. (last 5)' : 'Membership No.'}: ${esc(p.id_number)}` : ''}${staff && p.added_by ? ` · registered by ${esc(p.added_by)}` : ''}</span>
           <span class="sub" style="display:block">Matches this cycle: <b style="display:inline;font-size:inherit">${p.played}</b></span>
           ${p.ban ? `<span class="sub ban-line">${esc(banLine(p.ban))}</span>` : ''}</div>
           ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
@@ -319,7 +318,7 @@
     bind() {
       players.draw();
       panel.oninput = (e) => { if (e.target.matches('[data-q]')) { playerQ = e.target.value; players.draw(); } };
-      panel.onchange = (e) => { if (e.target.name === 'id_type') MCG.idTypeChanged(e.target.form); };
+      panel.onchange = (e) => { if (e.target.name === 'designation') MCG.designationChanged(e.target.form); };
       panel.onclick = async (e) => {
         const b = e.target.closest('[data-act]');
         if (!b) return;

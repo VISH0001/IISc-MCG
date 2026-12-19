@@ -53,9 +53,10 @@ Live site: https://mcg.iisc.workers.dev/
 
 ## Players and squads
 
-- Players are registered once (name, department from the admins' list, IISc email, mobile, and the last 5 digits
-  of the SR No., a Gymkhana membership No., or NA). Any captain can then pick them. The same email, mobile
-  number or SR No. cannot be registered twice.
+- Players are registered once. The form asks for the designation first: Student, RA / Postdoc etc., Faculty or
+  Officer. Students then give the last 5 digits of their SR No., RAs and postdocs their Gymkhana membership No.,
+  and faculty and officers no number. Then name, department (from the admins' list), IISc email and mobile.
+  Any captain can then pick the player. The same email, mobile number or SR No. cannot be registered twice.
 - Captains build a squad by searching names and tapping suggestions (name and department). They cannot type
   a name freely: a player who is not found must be registered first.
 - A squad has 11 to 20 players, due before the match starts, and can be changed until a set number of hours

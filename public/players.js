@@ -11,48 +11,59 @@
     return deptCache;
   };
 
-  const ID_TYPES = [
-    ['sr', 'SR No. (students: last 5 digits)'],
-    ['gymkhana', 'Gymkhana membership No. (RA, Postdoc etc.)'],
-    ['na', 'NA (Faculty, Officers etc.)'],
-  ];
+  // Designation comes first; it decides which number is asked for.
+  const DESIGNATIONS = [['student', 'Student'], ['ra', 'RA / Postdoc etc.'], ['faculty', 'Faculty'], ['officer', 'Officer']];
+  const NUMBER = {
+    student: { label: 'Last 5 digits of the SR No.', mode: 'numeric', max: 5 },
+    ra: { label: 'Gymkhana membership No.', mode: 'text', max: 20 },
+  };
+  const designationName = (p) => (DESIGNATIONS.find(([k]) => k === p.designation) || [])[1] || (p.id_type === 'na' ? 'Faculty / Officer' : '');
 
   // The fields of the "Register a player" form. p holds the values when an admin edits a player.
   function playerFields(depts, p = {}) {
-    const type = p.id_type || 'sr';
-    return `<div class="grid-form">
+    const d = p.designation || '', num = NUMBER[d];
+    return `<fieldset class="idset"><legend>Designation</legend>
+        <div class="checks desig">${DESIGNATIONS.map(([v, l]) => `<label><input type="radio" name="designation" value="${v}"${v === d ? ' checked' : ''} required>${esc(l)}</label>`).join('')}</div>
+        <div data-idnum${num ? '' : ' hidden'}>
+          <label class="f"><span data-idlabel>${esc(num ? num.label : '')}</span>
+            <input name="id_number" autocomplete="off" maxlength="${num ? num.max : 20}" inputmode="${num ? num.mode : 'text'}" value="${esc(p.id_number || '')}"></label>
+          <p class="hint" style="margin:6px 0 0">Only admins can see this number.<span data-srnote${d === 'student' ? '' : ' hidden'}> Each SR No. can be registered only once.</span></p>
+        </div>
+      </fieldset>
+      <div class="grid-form">
         <label class="f">Name<input name="name" maxlength="60" autocomplete="off" value="${esc(p.name || '')}" required></label>
         <label class="f">Department<select name="department" required>
           <option value="">${depts.length ? 'Choose the department' : 'No departments yet: ask an admin'}</option>
-          ${depts.map((d) => `<option${d === p.department ? ' selected' : ''}>${esc(d)}</option>`).join('')}</select></label>
+          ${depts.map((x) => `<option${x === p.department ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
         <label class="f">IISc email<input name="email" type="email" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="name@iisc.ac.in" value="${esc(p.email || '')}" required></label>
         <label class="f">Mobile number<input name="phone" type="tel" inputmode="tel" maxlength="16" placeholder="10 digits" value="${esc(p.phone || '')}" required></label>
-      </div>
-      <fieldset class="idset"><legend>Student / member number</legend>
-        <div class="radios">${ID_TYPES.map(([v, l]) => `<label><input type="radio" name="id_type" value="${v}"${v === type ? ' checked' : ''}>${esc(l)}</label>`).join('')}</div>
-        <label class="f" data-idnum${type === 'na' ? ' hidden' : ''}><span data-idlabel>${type === 'gymkhana' ? 'Gymkhana membership No.' : 'Last 5 digits of the SR No.'}</span>
-          <input name="id_number" autocomplete="off" maxlength="20" value="${esc(p.id_number || '')}" ${type === 'sr' ? 'inputmode="numeric"' : ''}></label>
-        <p class="hint" style="margin:0">Only admins can see this number. Each SR No. can be registered only once.</p>
-      </fieldset>`;
+      </div>`;
   }
-  // Show or hide the number box when the type changes. Call from a change listener.
-  function idTypeChanged(form) {
-    const t = form.querySelector('input[name="id_type"]:checked')?.value || 'sr';
+  // After a designation is chosen: show the SR No. box for students, the membership No. box for RAs and
+  // postdocs, and nothing for faculty and officers. Call from a change listener.
+  function designationChanged(form) {
+    const d = form.querySelector('input[name="designation"]:checked')?.value || '';
     const box = form.querySelector('[data-idnum]');
     if (!box) return;
-    box.hidden = t === 'na';
-    box.querySelector('[data-idlabel]').textContent = t === 'gymkhana' ? 'Gymkhana membership No.' : 'Last 5 digits of the SR No.';
-    box.querySelector('input').inputMode = t === 'sr' ? 'numeric' : 'text';
+    const num = NUMBER[d], input = box.querySelector('input');
+    box.hidden = !num;
+    box.querySelector('[data-srnote]').hidden = d !== 'student';
+    if (!num) { input.value = ''; return; }
+    if (box.querySelector('[data-idlabel]').textContent !== num.label) input.value = '';
+    box.querySelector('[data-idlabel]').textContent = num.label;
+    input.inputMode = num.mode; input.maxLength = num.max;
+    input.focus();
   }
   function readPlayer(form) {
     const f = Object.fromEntries(new FormData(form));
-    const email = (f.email || '').trim().toLowerCase();
+    const email = (f.email || '').trim().toLowerCase(), n = (f.id_number || '').trim();
+    if (!f.designation) throw new Error('Please choose the designation first: Student, RA / Postdoc etc., Faculty or Officer.');
+    if (f.designation === 'student' && !/^\d{5}$/.test(n)) throw new Error('Please enter the last 5 digits of the SR No.');
+    if (f.designation === 'ra' && !n) throw new Error('Please enter the Gymkhana membership No.');
     if (!f.name || !f.name.trim()) throw new Error("Please enter the player's name.");
     if (!f.department) throw new Error('Please choose the department.');
     if (!/^[^\s@]+@iisc\.ac\.in$/.test(email)) throw new Error('Please enter an IISc email address (ending in @iisc.ac.in).');
-    if (f.id_type === 'sr' && !/^\d{5}$/.test((f.id_number || '').trim())) throw new Error('Please enter the last 5 digits of the SR No.');
-    if (f.id_type === 'gymkhana' && !(f.id_number || '').trim()) throw new Error('Please enter the Gymkhana membership No.');
-    return { name: f.name, department: f.department, email, phone: f.phone, id_type: f.id_type, id_number: f.id_type === 'na' ? '' : (f.id_number || '').trim() };
+    return { name: f.name, department: f.department, email, phone: f.phone, designation: f.designation, id_number: NUMBER[f.designation] ? n : '' };
   }
   async function registerForm(submitLabel = 'Register player') {
     const depts = await departments(true);
@@ -156,7 +167,7 @@
       if (!b) return;
       const act = b.dataset.act;
       if (act === 'close') { host.hidden = true; onClose && onClose(); return; }
-      if (act === 'reg-open') { try { $('[data-reg]').innerHTML = await registerForm('Register and add to squad'); $('[data-reg] input[name="name"]').value = $('[data-q]').value; $('[data-reg] input[name="name"]').focus(); } catch (x) { toast(x.message, true); } return; }
+      if (act === 'reg-open') { try { $('[data-reg]').innerHTML = await registerForm('Register and add to squad'); $('[data-reg] input[name="name"]').value = $('[data-q]').value; $('[data-reg] input[name="designation"]').focus(); } catch (x) { toast(x.message, true); } return; }
       if (act === 'reg-close') { $('[data-reg]').innerHTML = ''; return; }
       if (act === 'save') {
         b.disabled = true;
@@ -167,7 +178,7 @@
         finally { if (b.isConnected) draw(); }
       }
     };
-    host.onchange = (e) => { if (e.target.name === 'id_type') idTypeChanged(e.target.form); };
+    host.onchange = (e) => { if (e.target.name === 'designation') designationChanged(e.target.form); };
     host.onsubmit = async (e) => {
       e.preventDefault();
       const form = e.target, btn = form.querySelector('button[type="submit"]');
@@ -181,5 +192,5 @@
     $('[data-q]').focus();
   }
 
-  Object.assign(MCG, { departments, playerFields, idTypeChanged, readPlayer, registerForm, submitRegister, attachSearch, squadPicker, banLine, shortDay });
+  Object.assign(MCG, { departments, playerFields, designationChanged, designationName, readPlayer, registerForm, submitRegister, attachSearch, squadPicker, banLine, shortDay });
 }

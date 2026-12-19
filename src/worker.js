@@ -52,7 +52,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS players (
      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, department TEXT NOT NULL,
      email TEXT NOT NULL UNIQUE COLLATE NOCASE, phone TEXT NOT NULL UNIQUE,
-     id_type TEXT NOT NULL CHECK (id_type IN ('sr', 'gymkhana', 'na')), id_number TEXT NOT NULL DEFAULT '',
+     id_type TEXT NOT NULL CHECK (id_type IN ('sr', 'gymkhana', 'na')), id_number TEXT NOT NULL DEFAULT '', designation TEXT,
      created_by INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER)`,
   `CREATE INDEX IF NOT EXISTS players_by_name ON players (name COLLATE NOCASE)`,
   `CREATE TABLE IF NOT EXISTS squad_players (
@@ -70,6 +70,7 @@ const NEW_COLUMNS = [
   ['sessions', 'confirmed', 'INTEGER NOT NULL DEFAULT 0'],
   ['slots', 'valid_from', 'TEXT'], ['slots', 'valid_to', 'TEXT'],
   ['bans', 'player_id', 'INTEGER'], ['bans', 'until', 'TEXT'],
+  ['players', 'designation', 'TEXT'],
 ];
 
 // ---------- small helpers ----------
@@ -327,6 +328,9 @@ async function addMissingColumns(env) {
   const have = Object.fromEntries(tables.map((t, i) => [t, new Set(info[i].results.map((c) => c.name))]));
   const add = NEW_COLUMNS.filter(([t, c]) => !have[t].has(c)).map(([t, c, type]) => env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${type}`));
   if (add.length) await env.DB.batch(add);
+  // Players registered before designations were asked: students had an SR No., RAs and postdocs a membership No.
+  await env.DB.prepare(`UPDATE players SET designation = CASE id_type WHEN 'sr' THEN 'student' WHEN 'gymkhana' THEN 'ra' END
+    WHERE designation IS NULL AND id_type IN ('sr', 'gymkhana')`).run();
   // Each SR No. belongs to one student, so it can be registered only once.
   try { await env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS players_unique_sr ON players (id_number) WHERE id_type = 'sr'`).run(); }
   catch (e) { console.error('SR index not created (duplicate SR numbers already saved?)', e); }
@@ -412,6 +416,7 @@ async function schedule(env, from, days) {
 }
 
 // ---------- players ----------
+const DESIGNATIONS = { student: 'Student', ra: 'RA / Postdoc etc.', faculty: 'Faculty', officer: 'Officer' };
 async function departmentNames(env) {
   const { results } = await env.DB.prepare('SELECT name FROM departments ORDER BY name COLLATE NOCASE').all();
   return results.map((r) => r.name);
@@ -420,14 +425,16 @@ async function playerFields(env, body) {
   const depts = await departmentNames(env);
   const dept = depts.find((d) => d.toLowerCase() === String(body.department ?? '').trim().toLowerCase());
   if (!dept) fail(400, depts.length ? 'Please choose a department from the list.' : 'No departments have been set up yet. Please ask an admin to add them.');
-  const idType = ['sr', 'gymkhana', 'na'].includes(body.id_type) ? body.id_type : fail(400, 'Please choose SR No., Gymkhana membership No. or NA.');
+  // Designation decides the number asked for: SR No. for students, Gymkhana membership No. for RAs and postdocs, none otherwise.
+  const designation = Object.hasOwn(DESIGNATIONS, String(body.designation)) ? body.designation : fail(400, 'Please choose the designation: Student, RA / Postdoc etc., Faculty or Officer.');
+  const idType = designation === 'student' ? 'sr' : designation === 'ra' ? 'gymkhana' : 'na';
   let idNumber = String(body.id_number ?? '').trim();
   if (idType === 'sr' && !/^\d{5}$/.test(idNumber)) fail(400, 'Please enter the last 5 digits of the SR No.');
   if (idType === 'gymkhana' && !/^[A-Za-z0-9/-]{1,20}$/.test(idNumber)) fail(400, 'Please enter the Gymkhana membership No.');
   if (idType === 'na') idNumber = '';
   return {
     name: text(body.name, 60, "the player's name"), department: dept, email: email(body.email, true),
-    phone: mobile(body.phone), id_type: idType, id_number: idNumber,
+    phone: mobile(body.phone), designation, id_type: idType, id_number: idNumber,
   };
 }
 // Another registered player with the same email, mobile or SR No. Returns a message saying which, or null.
@@ -842,7 +849,7 @@ async function api(request, env, url, ctx = {}) {
     ]);
     const limitApplies = booking ? inCycle(booking.date, s) : true;
     const players = results.map((p) => {
-      const out = { id: p.id, name: p.name, department: p.department, email: p.email, phone: p.phone, played: counts[p.id] || 0, ban: bans[p.id] || null };
+      const out = { id: p.id, name: p.name, department: p.department, designation: p.designation || '', email: p.email, phone: p.phone, played: counts[p.id] || 0, ban: bans[p.id] || null };
       if (staff) Object.assign(out, { id_type: p.id_type, id_number: p.id_number, added_by: p.added_by, created_at: p.created_at });
       if (booking) {
         let why = '';
@@ -862,15 +869,15 @@ async function api(request, env, url, ctx = {}) {
     if (dupMsg) fail(409, `${dupMsg} Search for the player instead of registering them again.`);
     let r;
     try {
-      r = await env.DB.prepare(`INSERT INTO players (name, department, email, phone, id_type, id_number, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(f.name, f.department, f.email, f.phone, f.id_type, f.id_number, me.id, Date.now()).run();
+      r = await env.DB.prepare(`INSERT INTO players (name, department, email, phone, designation, id_type, id_number, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, me.id, Date.now()).run();
     } catch (e) {
       if (/UNIQUE/i.test(String(e))) {
         fail(409, `${(await duplicatePlayer(env, f)) || 'This player is already registered.'} Search for the player instead of registering them again.`);
       }
       throw e;
     }
-    await act(env, me, 'Registered player', `${f.name} · ${f.department}`);
+    await act(env, me, 'Registered player', `${f.name} · ${DESIGNATIONS[f.designation]} · ${f.department}`);
     return json({ ok: true, player: { id: r.meta.last_row_id, name: f.name, department: f.department } });
   }
   if ((m = path.match(/^\/api\/players\/(\d+)$/))) {
@@ -881,8 +888,8 @@ async function api(request, env, url, ctx = {}) {
       const dupMsg = await duplicatePlayer(env, f, p.id);
       if (dupMsg) fail(409, dupMsg);
       try {
-        await env.DB.prepare('UPDATE players SET name = ?, department = ?, email = ?, phone = ?, id_type = ?, id_number = ?, updated_at = ? WHERE id = ?')
-          .bind(f.name, f.department, f.email, f.phone, f.id_type, f.id_number, Date.now(), p.id).run();
+        await env.DB.prepare('UPDATE players SET name = ?, department = ?, email = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ? WHERE id = ?')
+          .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, Date.now(), p.id).run();
       } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'Another player already has this email, mobile number or SR No.'); throw e; }
       await act(env, me, 'Edited player', f.name === p.name ? f.name : `${p.name} → ${f.name}`);
       return json({ ok: true });
