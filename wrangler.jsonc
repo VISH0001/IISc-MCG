@@ -1,0 +1,8 @@
+// Cloudflare settings: publish the files in the "public" folder as the website.
+{
+  "name": "iisc-mcg",
+  "compatibility_date": "2026-12-19",
+  "assets": {
+    "directory": "./public"
+  }
+}
