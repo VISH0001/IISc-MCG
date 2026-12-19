@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Match · IISc Main Cricket Ground</title>
+  <meta name="description" content="Match details, timings and squads at the IISc Main Cricket Ground.">
+  <meta name="theme-color" content="#0d4a2a">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="match-hd">
+    <div class="wrap">
+      <nav class="match-nav"><a href="/" class="btn small">← Schedule</a><a href="/dashboard" class="btn small" id="dashLink" hidden>Dashboard</a></nav>
+      <div class="glass match-card">
+        <p class="kicker" id="when">IISc Main Cricket Ground</p>
+        <h1 id="title">Loading the match…</h1>
+        <p class="match-time" id="time"></p>
+      </div>
+    </div>
+  </header>
+  <main class="wrap panel" id="panel"></main>
+  <footer class="ft"><div class="wrap"><strong>IISc Main Cricket Ground</strong><span>Indian Institute of Science, Bengaluru</span></div></footer>
+  <script src="lib.js"></script>
+  <script src="match.js"></script>
+</body>
+</html>

@@ -9,6 +9,8 @@ const COOKIE = 'mcg_sid';
 const MAX_FAILS_PER_USER = 5; // failed logins allowed per username in 15 minutes
 const MAX_FAILS_PER_IP = 30;
 const TEAMS_PER_SLOT = 2; // each slot is a match between two teams
+const MIN_SQUAD = 11, MAX_SQUAD = 20; // players per squad
+const HOUR = 3600000;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -35,6 +37,8 @@ const SCHEMA = [
      UNIQUE (date, start_time, seat))`,
   `CREATE INDEX IF NOT EXISTS bookings_by_captain ON bookings (captain_id, date)`,
   `CREATE INDEX IF NOT EXISTS bookings_by_slot ON bookings (date, start_time)`,
+  `CREATE TABLE IF NOT EXISTS squads (
+     booking_id INTEGER PRIMARY KEY, players TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS bans (
      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT NOT NULL, reason TEXT NOT NULL,
      created_by INTEGER, created_at INTEGER NOT NULL)`,
@@ -187,10 +191,34 @@ async function getSettings(env) {
   const openAt = s.open_at ? Number(s.open_at) : null;
   const until = s.until || null;
   const perTeam = Math.max(1, Number(s.per_team) || 2);
+  const hours = (v, d) => (v === undefined || v === null || v === '' || isNaN(Number(v)) ? d : Number(v));
   const now = istNow();
   let state = 'closed';
   if (openAt) state = now.ms < openAt ? 'scheduled' : (until && until < now.date ? 'ended' : 'open');
-  return { state, open_at: openAt, until, per_team: perTeam };
+  return { state, open_at: openAt, until, per_team: perTeam, cancel_hours: hours(s.cancel_hours, 24), squad_hours: hours(s.squad_hours, 48) };
+}
+
+// When a match starts, as a moment in time.
+const matchStart = (date, start) => Date.parse(`${date}T${start}:00Z`) - IST_OFFSET_MS;
+// Squads can be changed until this moment. A team that booked after the usual cut-off gets until the start.
+function squadDeadline(b, settings) {
+  const start = matchStart(b.date, b.start_time), usual = start - settings.squad_hours * HOUR;
+  return b.created_at > usual ? start : usual;
+}
+const cancelDeadline = (b, settings) => matchStart(b.date, b.start_time) - settings.cancel_hours * HOUR;
+
+function squadList(v) {
+  const raw = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/\r?\n/) : [];
+  const names = raw.map((x) => String(x ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (names.length < MIN_SQUAD) fail(400, `Please add at least ${MIN_SQUAD} players. You have ${names.length}.`);
+  if (names.length > MAX_SQUAD) fail(400, `A squad can have at most ${MAX_SQUAD} players.`);
+  const seen = new Set();
+  for (const n of names) {
+    if (n.length > 40) fail(400, `This name is too long: ${n.slice(0, 40)}…`);
+    if (seen.has(n.toLowerCase())) fail(400, `${n} is listed twice.`);
+    seen.add(n.toLowerCase());
+  }
+  return names;
 }
 
 // Slots for a range of dates: weekly slots plus anything already booked.
@@ -198,7 +226,9 @@ async function schedule(env, from, days) {
   const to = addDays(from, days - 1);
   const [{ results: slots }, { results: books }] = await env.DB.batch([
     env.DB.prepare('SELECT id, weekday, start_time, end_time, label FROM slots ORDER BY start_time'),
-    env.DB.prepare('SELECT id, date, start_time, end_time, label, team, captain_id, seat FROM bookings WHERE date BETWEEN ? AND ? ORDER BY start_time, seat').bind(from, to),
+    env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.label, b.team, b.captain_id, b.seat,
+        COALESCE(json_array_length(q.players), 0) AS squad
+      FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id WHERE b.date BETWEEN ? AND ? ORDER BY b.start_time, b.seat`).bind(from, to),
   ]);
   const out = [];
   for (let i = 0; i < days; i++) {
@@ -207,7 +237,7 @@ async function schedule(env, from, days) {
     for (const b of books.filter((b) => b.date === date)) {
       let match = list.find((s) => s.start === b.start_time);
       if (!match) list.push(match = { slot_id: null, start: b.start_time, end: b.end_time, label: b.label, bookings: [] });
-      match.bookings.push({ id: b.id, team: b.team, captain_id: b.captain_id, seat: b.seat });
+      match.bookings.push({ id: b.id, team: b.team, captain_id: b.captain_id, seat: b.seat, squad: b.squad });
     }
     list.sort((a, b) => a.start.localeCompare(b.start));
     out.push({ date, slots: list });
@@ -236,7 +266,7 @@ async function api(request, env, url, ctx = {}) {
     const [settings, list] = await Promise.all([getSettings(env), schedule(env, from, days)]);
     const staff = isStaff(me);
     for (const d of list) for (const s of d.slots) {
-      s.bookings = s.bookings.map((b) => staff || (me && b.captain_id === me.id) ? b : { team: b.team, seat: b.seat });
+      s.bookings = s.bookings.map((b) => staff || (me && b.captain_id === me.id) ? b : { team: b.team, seat: b.seat, squad: b.squad });
     }
     return json({ today: now.date, now: now.hm, server_ms: Date.now(), teams_per_slot: TEAMS_PER_SLOT, booking: settings, days: list });
   }
@@ -326,6 +356,12 @@ async function api(request, env, url, ctx = {}) {
         stmts.push(put('until', body.until));
       }
     } else fail(400, 'Please choose what to do with booking.');
+    for (const [key, label] of [['cancel_hours', 'Cancellation cut-off'], ['squad_hours', 'Squad deadline']]) {
+      if (body[key] === undefined) continue;
+      const h = Number(body[key]);
+      if (!Number.isInteger(h) || h < 0 || h > 336) fail(400, `${label} must be a whole number of hours from 0 to 336.`);
+      stmts.push(put(key, String(h)));
+    }
     if (body.per_team !== undefined) {
       const perTeam = Number(body.per_team);
       if (!Number.isInteger(perTeam) || perTeam < 1 || perTeam > 50) fail(400, 'Slots per team must be a whole number from 1 to 50.');
@@ -389,12 +425,23 @@ async function api(request, env, url, ctx = {}) {
     const from = isDate(url.searchParams.get('from')) ? url.searchParams.get('from') : now.date;
     const to = isDate(url.searchParams.get('to')) ? url.searchParams.get('to') : addDays(from, 30);
     const q = isStaff(me)
-      ? env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.captain_id, b.seat, u.username AS captain
-          FROM bookings b LEFT JOIN users u ON u.id = b.captain_id WHERE b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(from, to)
-      : env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.seat,
+      ? env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.captain_id, b.seat, b.created_at,
+            u.username AS captain, COALESCE(json_array_length(q.players), 0) AS squad
+          FROM bookings b LEFT JOIN users u ON u.id = b.captain_id LEFT JOIN squads q ON q.booking_id = b.id
+          WHERE b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(from, to)
+      : env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.seat, b.created_at,
+            COALESCE(json_array_length(q.players), 0) AS squad,
             (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
-          FROM bookings b WHERE b.captain_id = ? AND b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(me.id, from, to);
-    return json({ bookings: (await q.all()).results });
+          FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id
+          WHERE b.captain_id = ? AND b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(me.id, from, to);
+    const settings = await getSettings(env);
+    const list = (await q.all()).results;
+    for (const b of list) {
+      const raw = { date: b.date, start_time: b.start, created_at: b.created_at };
+      b.squad_deadline = squadDeadline(raw, settings);
+      b.cancel_deadline = cancelDeadline(raw, settings);
+    }
+    return json({ bookings: list, min_squad: MIN_SQUAD, server_ms: Date.now() });
   }
   if (path === '/api/bookings' && method === 'POST') {
     needUser();
@@ -452,10 +499,83 @@ async function api(request, env, url, ctx = {}) {
     const b = await env.DB.prepare('SELECT * FROM bookings WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That booking no longer exists.');
     if (!isStaff(me)) {
       if (b.captain_id !== me.id) fail(403, 'You can only cancel your own bookings.');
-      if (b.date < now.date || (b.date === now.date && b.start_time <= now.hm)) fail(400, 'This slot has already started, so it can no longer be cancelled.');
+      if (b.date < now.date || (b.date === now.date && b.start_time <= now.hm)) fail(400, 'This match has already started, so it can no longer be cancelled.');
+      const s = await getSettings(env);
+      if (Date.now() >= cancelDeadline(b, s)) fail(403, `Cancellations close ${s.cancel_hours} hours before the match. Please contact an admin.`);
     }
-    await env.DB.prepare('DELETE FROM bookings WHERE id = ?').bind(b.id).run();
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM squads WHERE booking_id = ?').bind(b.id),
+      env.DB.prepare('DELETE FROM bookings WHERE id = ?').bind(b.id),
+    ]);
     return json({ ok: true });
+  }
+
+  // --- squads ---
+  if ((m = path.match(/^\/api\/bookings\/(\d+)\/squad$/)) && method === 'PUT') {
+    needUser();
+    const b = await env.DB.prepare('SELECT * FROM bookings WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That booking no longer exists.');
+    if (!isStaff(me)) {
+      if (b.captain_id !== me.id) fail(403, 'You can only change your own squad.');
+      const s = await getSettings(env);
+      if (Date.now() >= squadDeadline(b, s)) fail(403, `Squad changes closed ${s.squad_hours} hours before the match. Please contact an admin.`);
+    }
+    const players = squadList((await readBody(request)).players);
+    const { results: banned } = await env.DB.prepare('SELECT name, reason FROM bans WHERE user_id IS NULL').all();
+    for (const p of players) {
+      const hit = banned.find((x) => x.name.toLowerCase() === p.toLowerCase());
+      if (hit) fail(400, `${p} is banned and cannot play. Reason: ${hit.reason}`);
+    }
+    await env.DB.prepare(`INSERT INTO squads (booking_id, players, updated_at, updated_by) VALUES (?, ?, ?, ?)
+      ON CONFLICT (booking_id) DO UPDATE SET players = excluded.players, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
+      .bind(b.id, JSON.stringify(players), Date.now(), me.id).run();
+    return json({ ok: true, players });
+  }
+
+  // --- one match: both teams, squads and deadlines (anyone can see this) ---
+  if (path === '/api/match' && method === 'GET') {
+    const date = url.searchParams.get('date'), start = url.searchParams.get('start');
+    if (!isDate(date) || !isTime(start)) fail(400, 'Match not found.');
+    const [s, { results: rows }, slot] = await Promise.all([
+      getSettings(env),
+      env.DB.prepare(`SELECT b.*, q.players, q.updated_at AS squad_updated_at, u.phone AS captain_phone, u.username AS captain_username
+        FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id LEFT JOIN users u ON u.id = b.captain_id
+        WHERE b.date = ? AND b.start_time = ? ORDER BY b.seat`).bind(date, start).all(),
+      env.DB.prepare('SELECT * FROM slots WHERE weekday = ? AND start_time = ?').bind(weekdayOf(date), start).first(),
+    ]);
+    if (!rows.length && !slot) fail(404, 'Match not found.');
+    const base = rows[0] || { start_time: slot.start_time, end_time: slot.end_time, label: slot.label };
+    const startMs = matchStart(date, start), staff = isStaff(me);
+    const teams = rows.map((b) => {
+      const mine = !!me && b.captain_id === me.id;
+      const t = { seat: b.seat, team: b.team, players: b.players ? JSON.parse(b.players) : [], squad_updated_at: b.squad_updated_at || null,
+        squad_deadline: squadDeadline(b, s), mine };
+      if (mine || staff) {
+        t.booking_id = b.id;
+        t.cancel_deadline = cancelDeadline(b, s);
+        t.can_edit_squad = staff ? Date.now() < startMs + 6 * HOUR : Date.now() < t.squad_deadline;
+        t.can_cancel = staff ? true : Date.now() < t.cancel_deadline && Date.now() < startMs;
+      }
+      if (staff) { t.captain = b.captain_username || null; t.phone = b.captain_phone || null; }
+      return t;
+    });
+    return json({ date, start, end: base.end_time, label: base.label, start_ms: startMs, server_ms: Date.now(),
+      teams_per_slot: TEAMS_PER_SLOT, min_squad: MIN_SQUAD, max_squad: MAX_SQUAD,
+      cancel_hours: s.cancel_hours, squad_hours: s.squad_hours, teams, viewer: me ? me.role : null });
+  }
+
+  // --- squads still missing, for reminders (admins) ---
+  if (path === '/api/squads/pending' && method === 'GET') {
+    needStaff();
+    const s = await getSettings(env);
+    const { results } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.label, b.team, b.created_at, b.captain_id,
+        u.username AS captain, u.phone, COALESCE(json_array_length(q.players), 0) AS squad,
+        (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
+      FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id LEFT JOIN users u ON u.id = b.captain_id
+      WHERE b.date >= ? AND COALESCE(json_array_length(q.players), 0) < ? ORDER BY b.date, b.start_time LIMIT 200`).bind(now.date, MIN_SQUAD).all();
+    const list = results.filter((b) => matchStart(b.date, b.start_time) > Date.now()).map((b) => ({
+      id: b.id, date: b.date, start: b.start_time, end: b.end_time, label: b.label, team: b.team, opponent: b.opponent,
+      captain: b.captain, phone: b.phone, squad: b.squad, squad_deadline: squadDeadline(b, s) }));
+    return json({ pending: list, min_squad: MIN_SQUAD, server_ms: Date.now() });
   }
 
   // --- user accounts ---

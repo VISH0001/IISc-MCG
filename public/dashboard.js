@@ -7,8 +7,8 @@
 
   const TABS = {
     captain: [['book', 'Book a slot'], ['mine', 'My bookings'], ['account', 'Account']],
-    admin: [['bookings', 'Bookings'], ['slots', 'Slots'], ['window', 'Booking window'], ['captains', 'Captains'], ['bans', 'Bans'], ['account', 'Account']],
-    ceo: [['bookings', 'Bookings'], ['slots', 'Slots'], ['window', 'Booking window'], ['captains', 'Captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['account', 'Account']],
+    admin: [['bookings', 'Bookings'], ['squads', 'Squads'], ['slots', 'Slots'], ['window', 'Booking window'], ['captains', 'Captains'], ['bans', 'Bans'], ['account', 'Account']],
+    ceo: [['bookings', 'Bookings'], ['squads', 'Squads'], ['slots', 'Slots'], ['window', 'Booking window'], ['captains', 'Captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['account', 'Account']],
   };
   const ROLE = { ceo: 'CEO', admin: 'Admin', captain: 'Captain' };
   const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
@@ -17,6 +17,17 @@
   const current = () => { const h = location.hash.slice(1); return tabs().some(([k]) => k === h) ? h : tabs()[0][0]; };
   const fields = (form) => Object.fromEntries(new FormData(form));
   const isOver = (date, start) => { const n = nowIST(); return date < n.date || (date === n.date && start <= n.hm); };
+  const matchUrl = (date, start) => `/match?date=${encodeURIComponent(date)}&start=${encodeURIComponent(start)}`;
+  const dayTime = (date, start, end) => `${fmtDay(date, { weekday: 'short', day: 'numeric', month: 'short' })}, ${range(start, end)}`;
+
+  // Reminder for captains: matches that still need a squad.
+  function squadBanner(list, min, serverMs) {
+    const now = serverMs || Date.now();
+    const due = list.filter((b) => b.squad < min && now < b.squad_deadline);
+    const late = list.filter((b) => b.squad < min && now >= b.squad_deadline && !isOver(b.date, b.start));
+    return due.map((b) => `<p class="notice wait">Squad needed for ${esc(dayTime(b.date, b.start, b.end))}${b.opponent ? ` vs ${esc(b.opponent)}` : ''}: add at least ${min} players by ${esc(fmtMoment(b.squad_deadline))}. <a href="${esc(matchUrl(b.date, b.start))}">Add squad →</a></p>`).join('')
+      + late.map((b) => `<p class="notice bad">The squad deadline for ${esc(dayTime(b.date, b.start, b.end))} has passed and your squad is not complete. Please contact an admin.</p>`).join('');
+  }
 
   // Runs an action, keeps its button disabled meanwhile, and shows any error.
   async function run(btn, fn) {
@@ -55,6 +66,7 @@
       const canBook = b.state === 'open' && !myBan && used < b.per_team;
       let notes = '';
       if (myBan) notes += `<p class="notice bad">Your team is banned from booking. Reason: ${esc(myBan.reason)}</p>`;
+      notes += squadBanner(mine.bookings, mine.min_squad, mine.server_ms);
       if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))} Your team can hold ${b.per_team} upcoming ${b.per_team === 1 ? 'booking' : 'bookings'} at a time, and you have ${used}.</p>`;
       else if (b.state === 'scheduled') notes += `<p class="notice wait">${esc(bookingLine(b))} <span id="countdown"></span></p>`;
       else notes += `<p class="notice wait">${esc(bookingLine(b))}</p>`;
@@ -65,12 +77,13 @@
           const over = isOver(d.date, sl.start), n = sl.bookings.length;
           const mineB = sl.bookings.some((x) => x.captain_id === me.id);
           let right, cls = '';
-          if (mineB) { cls = 'mine'; right = '<span class="badge ok">Your booking</span>'; }
-          else if (over) { cls = 'over'; right = '<span class="sub">Over</span>'; }
-          else if (n >= per) { cls = 'booked'; right = '<span class="sub">Full</span>'; }
+          const link = n ? `<a class="btn small" href="${esc(matchUrl(d.date, sl.start))}">${mineB ? 'Squad & match' : 'Details'}</a>` : '';
+          if (mineB) { cls = 'mine'; right = `<span class="badge ok">Your booking</span>${link}`; }
+          else if (over) { cls = 'over'; right = `<span class="sub">Over</span>${link}`; }
+          else if (n >= per) { cls = 'booked'; right = `<span class="sub">Full</span>${link}`; }
           else {
             cls = n ? 'half' : '';
-            right = `<button class="btn primary small" data-act="book" data-date="${esc(d.date)}" data-slot="${sl.slot_id}"${canBook && sl.slot_id ? '' : ' disabled'}>${n ? 'Book (play them)' : 'Book'}</button>`;
+            right = `${link}<button class="btn primary small" data-act="book" data-date="${esc(d.date)}" data-slot="${sl.slot_id}"${canBook && sl.slot_id ? '' : ' disabled'}>${n ? 'Book (play them)' : 'Book'}</button>`;
           }
           return `<li class="item ${cls}"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)}</span>
             <span class="match">${esc(over && !n ? 'Not booked' : matchText(sl.bookings))}</span></div><div class="acts">${right}</div></li>`;
@@ -110,17 +123,28 @@
     async load() {
       const n = nowIST();
       const r = await api(`/api/bookings?from=${n.date}&to=${addDays(n.date, 120)}`);
-      const items = r.bookings.map((b) => `<li class="item mine"><div class="main"><b>${esc(fmtDay(b.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</b>
-        <span class="sub">${esc(range(b.start, b.end))}${b.label ? ' · ' + esc(b.label) : ''}</span>
-        <span class="match">${esc(b.team)} vs ${esc(b.opponent || 'Open (waiting for an opponent)')}</span></div>
-        <div class="acts">${isOver(b.date, b.start) ? '<span class="sub">Started</span>' : `<button class="btn danger small" data-act="cancel" data-id="${b.id}">Cancel</button>`}</div></li>`).join('');
-      return `<h2>My bookings</h2><p class="hint">Your team's upcoming bookings. You can cancel a booking any time before it starts.</p>
+      const now = r.server_ms, min = r.min_squad;
+      const items = r.bookings.map((b) => {
+        const started = isOver(b.date, b.start);
+        const squadLine = b.squad >= min ? `<span class="badge ok">Squad ready: ${b.squad} players</span>`
+          : now < b.squad_deadline ? `<span class="sub">Squad: ${b.squad ? b.squad + ' players, ' : ''}needs ${min}+ by ${esc(fmtMoment(b.squad_deadline))}</span>`
+          : '<span class="badge">Squad deadline passed</span>';
+        const cancel = started ? '<span class="sub">Started</span>'
+          : now < b.cancel_deadline ? `<button class="btn danger small" data-act="cancel" data-id="${b.id}">Cancel</button>`
+          : '<span class="sub">Cancellation closed</span>';
+        return `<li class="item mine"><div class="main"><b>${esc(fmtDay(b.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</b>
+          <span class="sub">${esc(range(b.start, b.end))}${b.label ? ' · ' + esc(b.label) : ''}</span>
+          <span class="match">${esc(b.team)} vs ${esc(b.opponent || 'Open (waiting for an opponent)')}</span>${squadLine}</div>
+          <div class="acts"><a class="btn primary small" href="${esc(matchUrl(b.date, b.start))}">Squad & match</a>${cancel}</div></li>`;
+      }).join('');
+      return `<h2>My bookings</h2><p class="hint">Your team's upcoming matches. Add your squad (at least ${min} players) before the deadline. You can cancel until the cancellation cut-off.</p>
+        ${squadBanner(r.bookings, min, now)}
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">You have no upcoming bookings. Go to <a href="#book">Book a slot</a>.</p>'}`;
     },
     bind() {
       panel.onclick = (e) => {
         const btn = e.target.closest('[data-act="cancel"]');
-        if (!btn || !confirm('Cancel this booking? The slot will be free for other teams.')) return;
+        if (!btn || !confirm('Cancel this booking? Your place goes back to other teams and your squad is deleted.')) return;
         run(btn, async () => { await api(`/api/bookings/${btn.dataset.id}`, { method: 'DELETE' }); toast('Booking cancelled'); refresh(); });
       };
     },
@@ -165,7 +189,7 @@
           const over = isOver(d.date, sl.start), n = sl.bookings.length;
           const cls = over ? 'over' : n >= per ? 'booked' : n ? 'half' : '';
           const teams = sl.bookings.map((bk) => `<span class="sub" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:6px">
-              <span><b style="display:inline">${esc(bk.team)}</b> · ${bk.captain_id ? `captain ${esc(capName[bk.captain_id] || '(deleted)')}` : 'added by admin'}</span>
+              <span><b style="display:inline">${esc(bk.team)}</b> · ${bk.captain_id ? `captain ${esc(capName[bk.captain_id] || '(deleted)')}` : 'added by admin'} · ${bk.squad >= 11 ? `squad ${bk.squad} ✓` : bk.squad ? `squad ${bk.squad} (needs 11)` : 'no squad yet'}</span>
               <button class="btn danger small" data-act="cancel" data-id="${bk.id}" data-team="${esc(bk.team)}" type="button">Remove</button></span>`).join('');
           const add = !over && n < per && sl.slot_id ? `<div class="acts"><button class="btn small" data-act="open" type="button">${n ? 'Add the opponent' : 'Add a team'}</button></div>
             <form class="grid-form" data-form="adminbook" data-date="${esc(d.date)}" data-slot="${sl.slot_id}" style="flex:1 1 100%" hidden novalidate>
@@ -173,8 +197,9 @@
               <label class="f">Team name (if not in the list)<input name="team" maxlength="60"></label>
               <button class="btn primary" type="submit">Confirm</button>
             </form>` : '';
+          const link = n ? `<a class="btn small" href="${esc(matchUrl(d.date, sl.start))}">Match & squads</a>` : '';
           return `<li class="item ${cls}"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)}${sl.label ? ' · ' : ''}${over ? 'Over' : n >= per ? 'Full' : n ? 'Needs an opponent' : 'Open'}</span>
-            <span class="match">${esc(over && !n ? 'Not booked' : matchText(sl.bookings))}</span>${teams}</div>${add}</li>`;
+            <span class="match">${esc(over && !n ? 'Not booked' : matchText(sl.bookings))}</span>${teams}</div>${link ? `<div class="acts">${link}</div>` : ''}${add}</li>`;
         }).join('')}</ul></section>`).join('');
       return `<h2>Bookings</h2><p class="hint">${esc(bookingLine(s.booking))} Each slot takes two teams. You can add a team to any slot, or remove one.</p>
         <div class="chooser">${[7, 14, 30].map((n) => `<button type="button" data-range="${n}" aria-pressed="${n === bookRange}">Next ${n} days</button>`).join('')}</div>
@@ -200,6 +225,44 @@
       };
     },
   };
+
+  // ---------- staff: squads still missing, with reminders ----------
+  const squads = {
+    async load() {
+      const r = await api('/api/squads/pending');
+      squads.list = r.pending; squads.min = r.min_squad;
+      const now = r.server_ms;
+      const items = r.pending.map((b, i) => {
+        const overdue = now >= b.squad_deadline;
+        const wa = b.phone ? waLink(b.phone, reminderText(b, r.min_squad)) : '';
+        return `<li class="item ${overdue ? 'over-due' : 'half'}"><div class="main"><b>${esc(b.team)}${b.opponent ? ` vs ${esc(b.opponent)}` : ' vs Open'}</b>
+          <span class="sub">${esc(dayTime(b.date, b.start, b.end))} · ${b.squad ? `${b.squad} players so far` : 'no squad yet'}</span>
+          <span class="sub" style="display:block">${overdue ? `<span class="badge">Deadline passed</span> ${esc(fmtMoment(b.squad_deadline))}` : `Deadline: ${esc(fmtMoment(b.squad_deadline))}`}${b.captain ? ` · captain ${esc(b.captain)}${b.phone ? ' · ' + esc(b.phone) : ''}` : ' · added by admin'}</span></div>
+          <div class="acts">${wa ? `<a class="btn primary small" href="${esc(wa)}" target="_blank" rel="noopener">Remind on WhatsApp</a>` : ''}
+            <button class="btn small" data-act="copy" data-i="${i}" type="button">Copy reminder</button>
+            <a class="btn small" href="${esc(matchUrl(b.date, b.start))}">Match</a></div></li>`;
+      }).join('');
+      return `<h2>Squads</h2><p class="hint">Upcoming matches where a team has not added at least ${r.min_squad} players yet, soonest first. "Remind on WhatsApp" opens WhatsApp with the message ready for that captain. Add phone numbers under <a href="#captains">Captains</a> to use it.</p>
+        ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">Every upcoming match has a full squad.</p>'}`;
+    },
+    bind() {
+      panel.onclick = (e) => {
+        const btn = e.target.closest('[data-act="copy"]');
+        if (!btn) return;
+        const text = reminderText(squads.list[Number(btn.dataset.i)], squads.min);
+        navigator.clipboard.writeText(text).then(() => toast('Reminder copied'), () => prompt('Copy this reminder:', text));
+      };
+    },
+  };
+  function reminderText(b, min) {
+    return `Hi${b.captain ? ' ' + b.captain : ''}, reminder from IISc Main Cricket Ground: please add your squad (at least ${min} players) for ${b.team} vs ${b.opponent || 'TBC'} on ${dayTime(b.date, b.start, b.end)}. Deadline: ${fmtMoment(b.squad_deadline)}. Add it here: ${location.origin}${matchUrl(b.date, b.start)}`;
+  }
+  function waLink(phone, text) {
+    let d = String(phone).replace(/\D/g, '');
+    if (d.length === 10) d = '91' + d; // Indian numbers without the country code
+    if (d.length === 11 && d[0] === '0') d = '91' + d.slice(1);
+    return d.length >= 11 ? `https://wa.me/${d}?text=${encodeURIComponent(text)}` : '';
+  }
 
   // ---------- staff: weekly slots ----------
   let slotDay = 1;
@@ -286,7 +349,7 @@
             : s.state === 'scheduled' ? `Opens on ${esc(fmtMoment(s.open_at))}${s.until ? `, for dates up to ${esc(longDay(s.until))}` : ''}. Captains cannot book until then.`
             : s.state === 'ended' ? 'The last bookable date has passed. Captains cannot book.'
             : 'Captains cannot book right now.'}</span>
-          <span>Each team can hold ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'} at a time.</span>
+          <span>Each team can hold ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'} at a time. Cancellations close ${s.cancel_hours} h and squads close ${s.squad_hours} h before each match.</span>
         </div>
         <div class="win-actions">
           <button class="btn primary" type="button" data-act="show" data-target="start"${s.state === 'open' ? ' disabled' : ''}>Start booking now</button>
@@ -308,10 +371,12 @@
         </form>
         <form class="card stack-gap" data-form="limits" novalidate>
           <h3 style="margin:0">Limits</h3>
-          <p class="hint" style="margin:0">Change these any time, including while booking is open. Lowering the number does not cancel bookings teams already have.</p>
+          <p class="hint" style="margin:0">Change these any time, including while booking is open. Lowering a number does not cancel bookings teams already have. Admins can always remove teams or edit squads, whatever these say.</p>
           <div class="grid-form">
             <label class="f">Slots per team (upcoming bookings each team can hold)<input name="per_team" type="number" min="1" max="50" step="1" value="${s.per_team}" required></label>
             <label class="f">Teams can book dates up to and including<input name="until" type="date" min="${esc(n.date)}" value="${esc(until)}" required></label>
+            <label class="f">Captains can cancel until (hours before the match)<input name="cancel_hours" type="number" min="0" max="336" step="1" value="${s.cancel_hours}" required></label>
+            <label class="f">Squads can be changed until (hours before the match)<input name="squad_hours" type="number" min="0" max="336" step="1" value="${s.squad_hours}" required></label>
           </div>
           <button class="btn primary" type="submit">Save limits</button>
         </form>`;
@@ -340,7 +405,7 @@
           if (win && win.state === 'open' && !confirm('Booking is open right now. Scheduling stops it straight away until the time you picked. Continue?')) return;
           return run(btn, () => put({ mode: 'later', open_at: f.open_at, until: f.until }, 'Booking scheduled'));
         }
-        if (form.dataset.form === 'limits') return run(btn, () => put({ mode: 'keep', per_team: Number(f.per_team), until: f.until }, 'Limits saved'));
+        if (form.dataset.form === 'limits') return run(btn, () => put({ mode: 'keep', per_team: Number(f.per_team), until: f.until, cancel_hours: Number(f.cancel_hours), squad_hours: Number(f.squad_hours) }, 'Limits saved'));
       };
     },
   };
@@ -479,9 +544,9 @@
     },
   };
 
-  const VIEWS = { book, mine, account, bookings, slots, window: bookingWindow, captains, bans, admins };
+  const VIEWS = { book, mine, account, bookings, squads, slots, window: bookingWindow, captains, bans, admins };
 
-  addEventListener('hashchange', show);
+  addEventListener('hashchange', () => { if (me) show(); });
   $('logout').addEventListener('click', () => run($('logout'), async () => { await api('/api/logout', { method: 'POST' }); location.replace('/login'); }));
 
   (async () => {

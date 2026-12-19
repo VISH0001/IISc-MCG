@@ -11,6 +11,7 @@ Live site: https://mcg.iisc.workers.dev/
 | `public/index.html`, `public/app.js` | The public schedule anyone can see |
 | `public/login.html` | The single login page for the CEO, admins and captains |
 | `public/dashboard.html`, `public/dashboard.js` | What each role sees after logging in |
+| `public/match.html`, `public/match.js` | One match: both teams, timings and squads; captains add squads or cancel here |
 | `public/lib.js` | Small helpers shared by the pages |
 | `public/styles.css` | Colours, fonts and layout for desktop and mobile |
 | `public/img/` | The ground photo used in the header |
@@ -27,7 +28,10 @@ Live site: https://mcg.iisc.workers.dev/
 | Create captain logins, reset their passwords | Yes | Yes | No |
 | Ban and unban teams or players | Yes | Yes | No |
 | Create admins, reset their passwords | Yes | No | No |
+| Edit any squad, remove any team at any time | Yes | Yes | No |
+| Set the cancellation cut-off and squad deadline | Yes | Yes | No |
 | Change own password | Yes | Yes | Yes |
+| Add or edit own squad (until the squad deadline), cancel (until the cut-off) | No | No | Yes |
 | Book a place in a slot for own team (within the limits), cancel own bookings | No | No | Yes |
 
 ## How booking works
@@ -38,6 +42,17 @@ Live site: https://mcg.iisc.workers.dev/
   and the team is under its limit, and inserts the booking. The first two requests to arrive get the slot;
   everyone else is told it is full. Double bookings cannot happen.
 - Captains waiting for a scheduled opening see a countdown, and the page refreshes itself when booking opens.
+
+## Squads and deadlines
+
+- Every team adds a squad of at least 11 players (up to 20) on the match page.
+- Squads can be changed until the squad deadline (default 48 hours before the match). A team that books after
+  that point gets until the start of the match.
+- Captains can cancel until the cancellation cut-off (default 24 hours before the match).
+- Both numbers are set by admins under Booking window > Limits. Admins can always edit squads and remove teams.
+- Players on the ban list cannot be added to a squad.
+- Reminders: captains see a banner for every squad still needed; admins see all missing squads under Squads,
+  with a one-tap WhatsApp reminder for captains who have a phone number saved.
 
 ## First-time setup
 

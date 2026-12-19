@@ -199,3 +199,32 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 .status-card .state-word { font: 700 30px/1.1 "Barlow Condensed", Barlow, sans-serif; }
 .win-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; margin: 0 0 16px; }
 .win-form { margin-bottom: 16px; }
+
+/* Match page */
+.match-hd { color: #fff; background: url(img/banner.jpg) center 58% / cover no-repeat var(--field); }
+.match-hd .wrap { display: grid; align-content: space-between; gap: 28px; min-height: clamp(250px, 26vw, 340px); padding-top: 14px; padding-bottom: 20px; }
+.match-nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.match-nav .btn { background: rgba(6, 30, 17, .5); border-color: rgba(255,255,255,.5); color: #fff; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.match-card { justify-self: start; max-width: 100%; padding: 14px 20px 16px; text-shadow: 0 1px 10px rgba(0,0,0,.4); background: linear-gradient(135deg, rgba(255,255,255,.22), rgba(255,255,255,.04) 55%, rgba(255,255,255,.1)), rgba(6, 30, 17, .42); }
+.match-card h1 { font-size: clamp(30px, 5vw, 48px); overflow-wrap: anywhere; }
+.match-time { margin: 6px 0 0; font-weight: 600; }
+.teams { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 16px; align-items: start; }
+.vs { align-self: center; font: 700 30px/1 "Barlow Condensed", Barlow, sans-serif; color: var(--mute); }
+@media (max-width: 760px) { .teams { grid-template-columns: minmax(0, 1fr); } .vs { justify-self: center; } }
+.team-card h2 { font-size: 32px; overflow-wrap: anywhere; }
+.team-card.mine { border-color: var(--ok); border-width: 2px; }
+.open-seat { border-style: dashed; }
+.kicker-dark { margin: 0 0 4px; font-weight: 600; color: var(--mute); font-size: 14px; }
+.squad-state { font-weight: 700; margin: 8px 0; }
+.squad-state.ok { color: var(--ok); }
+.squad-state.due { color: #b07d00; }
+@media (prefers-color-scheme: dark) { .squad-state.due { color: #f0c24b; } }
+.squad { margin: 6px 0 12px; padding-left: 28px; columns: 2; column-gap: 28px; }
+.squad li { break-inside: avoid; padding: 2px 0; overflow-wrap: anywhere; }
+.team-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.slot { position: relative; }
+.slot .cover { position: absolute; inset: 0; border-radius: inherit; }
+.slot .cover:focus-visible { outline-offset: -3px; }
+.slot .more { grid-column: 1 / -1; font-size: 14px; font-weight: 700; margin-top: 6px; text-decoration: underline; text-underline-offset: 3px; }
+.slot.has-match:hover { filter: brightness(.97); }
+.item.over-due { border-color: var(--red); }
