@@ -1,0 +1,14 @@
+{
+  "name": "IISc Main Cricket Ground",
+  "short_name": "IISc MCG",
+  "description": "Slot schedule, bookings and squads for the IISc Main Cricket Ground.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d4a2a",
+  "theme_color": "#0d4a2a",
+  "icons": [
+    { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

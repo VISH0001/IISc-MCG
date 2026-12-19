@@ -2,6 +2,7 @@
 // - src/worker.js answers /api/* requests (logins, slots, bookings).
 // - Everything else is served from the "public" folder.
 // - DB is the D1 database. Cloudflare creates it automatically on the first deploy.
+// - The cron trigger sends squad reminders to captains who turned reminders on.
 {
   "name": "mcg",
   "main": "src/worker.js",
@@ -13,5 +14,7 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "mcg-db" }
   ],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  // Every 15 minutes: send squad reminders to captains' devices.
+  "triggers": { "crons": ["*/15 * * * *"] }
 }

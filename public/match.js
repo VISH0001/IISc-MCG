@@ -23,12 +23,12 @@
     }
     const n = t.players.length, ok = n >= data.min_squad;
     const list = n ? `<ol class="squad">${t.players.map((p) => `<li>${esc(p)}</li>`).join('')}</ol>`
-      : `<p class="empty-note">Squad not added yet.${now() < t.squad_deadline ? ` Due by ${esc(fmtMoment(t.squad_deadline))}.` : ''}</p>`;
+      : `<p class="empty-note">Squad not added yet.${now() < t.squad_due ? ' Due before the match starts.' : ''}</p>`;
     let tools = '';
     if (t.booking_id) {
       const captain = data.viewer === 'captain';
       const notes = [];
-      if (t.can_edit_squad) notes.push(captain ? `You can change your squad until ${fmtMoment(t.squad_deadline)}.` : 'As an admin you can change this squad at any time.');
+      if (t.can_edit_squad) notes.push(captain ? `Add at least ${data.min_squad} players before the match starts. You can keep changing the squad until ${fmtMoment(t.squad_deadline)}.` : 'As an admin you can change this squad at any time.');
       else notes.push(`Squad changes closed on ${fmtMoment(t.squad_deadline)}.`);
       if (captain && t.mine) notes.push(t.can_cancel ? `You can cancel until ${fmtMoment(t.cancel_deadline)}.` : `Cancellations closed on ${fmtMoment(t.cancel_deadline)}.`);
       tools = `<div class="team-tools">
@@ -60,7 +60,7 @@
     const started = now() >= data.start_ms;
     panel.innerHTML = `<p class="status ${started ? '' : 'open'}">${started ? 'This match has started.' : `Starts in ${esc(inTime(data.start_ms))}.`}</p>
       <div class="teams">${teamCard(data.teams[0], 0)}<div class="vs" aria-hidden="true">vs</div>${teamCard(data.teams[1], 1)}</div>
-      <p class="hint" style="margin-top:20px">Rules: each squad needs at least ${data.min_squad} players. Squads can be changed until ${data.squad_hours} hours before the match, and captains can cancel up to ${data.cancel_hours} hours before.</p>`;
+      <p class="hint" style="margin-top:20px">Rules: each squad needs at least ${data.min_squad} players before the match starts, and can be changed until ${data.squad_hours} hours after the match. Captains can cancel up to ${data.cancel_hours} hours before the match.</p>`;
   }
 
   function count(form) {

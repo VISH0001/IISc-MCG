@@ -23,10 +23,58 @@
   // Reminder for captains: matches that still need a squad.
   function squadBanner(list, min, serverMs) {
     const now = serverMs || Date.now();
-    const due = list.filter((b) => b.squad < min && now < b.squad_deadline);
-    const late = list.filter((b) => b.squad < min && now >= b.squad_deadline && !isOver(b.date, b.start));
-    return due.map((b) => `<p class="notice wait">Squad needed for ${esc(dayTime(b.date, b.start, b.end))}${b.opponent ? ` vs ${esc(b.opponent)}` : ''}: add at least ${min} players by ${esc(fmtMoment(b.squad_deadline))}. <a href="${esc(matchUrl(b.date, b.start))}">Add squad →</a></p>`).join('')
-      + late.map((b) => `<p class="notice bad">The squad deadline for ${esc(dayTime(b.date, b.start, b.end))} has passed and your squad is not complete. Please contact an admin.</p>`).join('');
+    return list.filter((b) => b.squad < min && now < b.squad_due).map((b) =>
+      `<p class="notice wait">Squad needed for ${esc(dayTime(b.date, b.start, b.end))}${b.opponent ? ` vs ${esc(b.opponent)}` : ''}: add at least ${min} players before the match starts. <a href="${esc(matchUrl(b.date, b.start))}">Add squad →</a></p>`).join('');
+  }
+
+  // ---------- reminders on this device (browser notifications) ----------
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const keyBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+  async function reminderCard() {
+    const head = '<h3 style="margin:0">Squad reminders on this device</h3>';
+    if (!canPush()) {
+      if (isIOS && !installed()) return `<div class="card stack-gap reminder-card">${head}
+        <p style="margin:0">On an iPhone, reminders work once the site is on your Home Screen:</p>
+        <ol style="margin:0;padding-left:22px"><li>In Safari, tap the Share button (the square with an arrow).</li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li><li>Open <b>IISc MCG</b> from your Home Screen and log in.</li><li>Come back to this page and tap <b>Turn on reminders</b>.</li></ol></div>`;
+      return `<div class="card stack-gap reminder-card">${head}<p class="hint" style="margin:0">This browser cannot show reminders. Use Chrome on Android or a computer, or Safari on an iPhone after adding the site to your Home Screen.</p></div>`;
+    }
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    const sub = await reg.pushManager.getSubscription();
+    const st = await api(`/api/push/status?endpoint=${encodeURIComponent(sub ? sub.endpoint : '')}`);
+    const on = !!(sub && st.this_device);
+    if (Notification.permission === 'denied') return `<div class="card stack-gap reminder-card">${head}<p class="notice bad" style="margin:0">Notifications are blocked for this site. Allow them in your browser's site settings, then come back here.</p></div>`;
+    return `<div class="card stack-gap reminder-card">${head}
+      <p style="margin:0">${on ? '<span class="badge ok">On</span> This device will get a notification 24 hours and 3 hours before any match where your squad is still missing.' : 'Get a notification on this phone or computer 24 hours and 3 hours before a match if your squad is still missing, even when the site is closed.'}</p>
+      <div class="team-tools">${on ? '<button class="btn" data-act="push-test" type="button">Send a test reminder</button><button class="btn danger" data-act="push-off" type="button">Turn off</button>' : '<button class="btn primary" data-act="push-on" type="button">Turn on reminders</button>'}</div>
+      ${st.devices && !on ? `<p class="hint" style="margin:0">Reminders are on for ${st.devices} other ${st.devices === 1 ? 'device' : 'devices'} of yours.</p>` : ''}</div>`;
+  }
+  // Handles the reminder buttons. Returns true if the click was one of them.
+  function pushClick(e) {
+    const btn = e.target.closest('[data-act^="push-"]');
+    if (!btn) return false;
+    const act = btn.dataset.act;
+    if (act === 'push-on') run(btn, async () => {
+      const perm = await Notification.requestPermission(); // must come first, straight from the tap
+      if (perm !== 'granted') throw new Error('Notifications were not allowed. You can allow them in your browser settings.');
+      const reg = await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      const { key } = await api('/api/push/key');
+      let sub = await reg.pushManager.getSubscription();
+      try { if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }); }
+      catch { if (sub) await sub.unsubscribe(); sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }); }
+      await api('/api/push/subscribe', { method: 'POST', body: sub.toJSON() });
+      toast('Reminders are on for this device'); refresh();
+    });
+    if (act === 'push-off') run(btn, async () => {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) { await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }); await sub.unsubscribe(); }
+      toast('Reminders are off for this device'); refresh();
+    });
+    if (act === 'push-test') run(btn, async () => { await api('/api/push/test', { method: 'POST' }); toast('Test reminder sent. It should appear in a few seconds.'); });
+    return true;
   }
 
   // Runs an action, keeps its button disabled meanwhile, and shows any error.
@@ -127,8 +175,8 @@
       const items = r.bookings.map((b) => {
         const started = isOver(b.date, b.start);
         const squadLine = b.squad >= min ? `<span class="badge ok">Squad ready: ${b.squad} players</span>`
-          : now < b.squad_deadline ? `<span class="sub">Squad: ${b.squad ? b.squad + ' players, ' : ''}needs ${min}+ by ${esc(fmtMoment(b.squad_deadline))}</span>`
-          : '<span class="badge">Squad deadline passed</span>';
+          : now < b.squad_due ? `<span class="sub">Squad: ${b.squad ? b.squad + ' players, ' : ''}needs ${min}+ before the match starts</span>`
+          : '<span class="badge">Squad missing</span>';
         const cancel = started ? '<span class="sub">Started</span>'
           : now < b.cancel_deadline ? `<button class="btn danger small" data-act="cancel" data-id="${b.id}">Cancel</button>`
           : '<span class="sub">Cancellation closed</span>';
@@ -137,12 +185,14 @@
           <span class="match">${esc(b.team)} vs ${esc(b.opponent || 'Open (waiting for an opponent)')}</span>${squadLine}</div>
           <div class="acts"><a class="btn primary small" href="${esc(matchUrl(b.date, b.start))}">Squad & match</a>${cancel}</div></li>`;
       }).join('');
-      return `<h2>My bookings</h2><p class="hint">Your team's upcoming matches. Add your squad (at least ${min} players) before the deadline. You can cancel until the cancellation cut-off.</p>
-        ${squadBanner(r.bookings, min, now)}
+      const card = await reminderCard().catch(() => '');
+      return `<h2>My bookings</h2><p class="hint">Your team's upcoming matches. Add your squad (at least ${min} players) before each match starts. You can still change it for a while after the match, and cancel until the cancellation cut-off.</p>
+        ${squadBanner(r.bookings, min, now)}${card}<div style="height:16px"></div>
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">You have no upcoming bookings. Go to <a href="#book">Book a slot</a>.</p>'}`;
     },
     bind() {
       panel.onclick = (e) => {
+        if (pushClick(e)) return;
         const btn = e.target.closest('[data-act="cancel"]');
         if (!btn || !confirm('Cancel this booking? Your place goes back to other teams and your squad is deleted.')) return;
         run(btn, async () => { await api(`/api/bookings/${btn.dataset.id}`, { method: 'DELETE' }); toast('Booking cancelled'); refresh(); });
@@ -161,9 +211,10 @@
           <label class="f">New password<input name="next" type="password" autocomplete="new-password" minlength="4" required></label>
           <label class="f">New password again<input name="again" type="password" autocomplete="new-password" required></label>
           <button class="btn primary" type="submit">Change password</button>
-        </form>`;
+        </form>${me.role === 'captain' ? `<div style="max-width:520px;margin-top:16px">${await reminderCard().catch(() => '')}</div>` : ''}`;
     },
     bind() {
+      panel.onclick = (e) => { pushClick(e); };
       panel.onsubmit = (e) => {
         e.preventDefault();
         const f = fields(e.target), btn = e.target.querySelector('button');
@@ -226,43 +277,18 @@
     },
   };
 
-  // ---------- staff: squads still missing, with reminders ----------
+  // ---------- staff: squads still missing ----------
   const squads = {
     async load() {
       const r = await api('/api/squads/pending');
-      squads.list = r.pending; squads.min = r.min_squad;
-      const now = r.server_ms;
-      const items = r.pending.map((b, i) => {
-        const overdue = now >= b.squad_deadline;
-        const wa = b.phone ? waLink(b.phone, reminderText(b, r.min_squad)) : '';
-        return `<li class="item ${overdue ? 'over-due' : 'half'}"><div class="main"><b>${esc(b.team)}${b.opponent ? ` vs ${esc(b.opponent)}` : ' vs Open'}</b>
+      const items = r.pending.map((b) => `<li class="item half"><div class="main"><b>${esc(b.team)} vs ${esc(b.opponent || 'Open')}</b>
           <span class="sub">${esc(dayTime(b.date, b.start, b.end))} · ${b.squad ? `${b.squad} players so far` : 'no squad yet'}</span>
-          <span class="sub" style="display:block">${overdue ? `<span class="badge">Deadline passed</span> ${esc(fmtMoment(b.squad_deadline))}` : `Deadline: ${esc(fmtMoment(b.squad_deadline))}`}${b.captain ? ` · captain ${esc(b.captain)}${b.phone ? ' · ' + esc(b.phone) : ''}` : ' · added by admin'}</span></div>
-          <div class="acts">${wa ? `<a class="btn primary small" href="${esc(wa)}" target="_blank" rel="noopener">Remind on WhatsApp</a>` : ''}
-            <button class="btn small" data-act="copy" data-i="${i}" type="button">Copy reminder</button>
-            <a class="btn small" href="${esc(matchUrl(b.date, b.start))}">Match</a></div></li>`;
-      }).join('');
-      return `<h2>Squads</h2><p class="hint">Upcoming matches where a team has not added at least ${r.min_squad} players yet, soonest first. "Remind on WhatsApp" opens WhatsApp with the message ready for that captain. Add phone numbers under <a href="#captains">Captains</a> to use it.</p>
+          <span class="sub" style="display:block">${b.captain ? `Captain ${esc(b.captain)} · ${b.devices ? `<span class="badge ok">Reminders on</span>` : '<span class="badge">Reminders off</span>'}` : 'Added by admin'}</span></div>
+          <div class="acts"><a class="btn small" href="${esc(matchUrl(b.date, b.start))}">Match</a></div></li>`).join('');
+      return `<h2>Squads</h2><p class="hint">Upcoming matches where a team has not added at least ${r.min_squad} players yet, soonest first. Captains who turn on reminders get a notification on their phone 24 hours and 3 hours before the match. Nothing for admins to send.</p>
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">Every upcoming match has a full squad.</p>'}`;
     },
-    bind() {
-      panel.onclick = (e) => {
-        const btn = e.target.closest('[data-act="copy"]');
-        if (!btn) return;
-        const text = reminderText(squads.list[Number(btn.dataset.i)], squads.min);
-        navigator.clipboard.writeText(text).then(() => toast('Reminder copied'), () => prompt('Copy this reminder:', text));
-      };
-    },
   };
-  function reminderText(b, min) {
-    return `Hi${b.captain ? ' ' + b.captain : ''}, reminder from IISc Main Cricket Ground: please add your squad (at least ${min} players) for ${b.team} vs ${b.opponent || 'TBC'} on ${dayTime(b.date, b.start, b.end)}. Deadline: ${fmtMoment(b.squad_deadline)}. Add it here: ${location.origin}${matchUrl(b.date, b.start)}`;
-  }
-  function waLink(phone, text) {
-    let d = String(phone).replace(/\D/g, '');
-    if (d.length === 10) d = '91' + d; // Indian numbers without the country code
-    if (d.length === 11 && d[0] === '0') d = '91' + d.slice(1);
-    return d.length >= 11 ? `https://wa.me/${d}?text=${encodeURIComponent(text)}` : '';
-  }
 
   // ---------- staff: weekly slots ----------
   let slotDay = 1;
@@ -349,7 +375,7 @@
             : s.state === 'scheduled' ? `Opens on ${esc(fmtMoment(s.open_at))}${s.until ? `, for dates up to ${esc(longDay(s.until))}` : ''}. Captains cannot book until then.`
             : s.state === 'ended' ? 'The last bookable date has passed. Captains cannot book.'
             : 'Captains cannot book right now.'}</span>
-          <span>Each team can hold ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'} at a time. Cancellations close ${s.cancel_hours} h and squads close ${s.squad_hours} h before each match.</span>
+          <span>Each team can hold ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'} at a time. Cancellations close ${s.cancel_hours} h before each match. Squads are due before the start and can be changed until ${s.squad_hours} h after the match.</span>
         </div>
         <div class="win-actions">
           <button class="btn primary" type="button" data-act="show" data-target="start"${s.state === 'open' ? ' disabled' : ''}>Start booking now</button>
@@ -376,7 +402,7 @@
             <label class="f">Slots per team (upcoming bookings each team can hold)<input name="per_team" type="number" min="1" max="50" step="1" value="${s.per_team}" required></label>
             <label class="f">Teams can book dates up to and including<input name="until" type="date" min="${esc(n.date)}" value="${esc(until)}" required></label>
             <label class="f">Captains can cancel until (hours before the match)<input name="cancel_hours" type="number" min="0" max="336" step="1" value="${s.cancel_hours}" required></label>
-            <label class="f">Squads can be changed until (hours before the match)<input name="squad_hours" type="number" min="0" max="336" step="1" value="${s.squad_hours}" required></label>
+            <label class="f">Captains can still change squads for (hours after the match ends)<input name="squad_hours" type="number" min="0" max="336" step="1" value="${s.squad_hours}" required></label>
           </div>
           <button class="btn primary" type="submit">Save limits</button>
         </form>`;
@@ -547,6 +573,7 @@
   const VIEWS = { book, mine, account, bookings, squads, slots, window: bookingWindow, captains, bans, admins };
 
   addEventListener('hashchange', () => { if (me) show(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   $('logout').addEventListener('click', () => run($('logout'), async () => { await api('/api/logout', { method: 'POST' }); location.replace('/login'); }));
 
   (async () => {

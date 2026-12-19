@@ -37,6 +37,10 @@ const SCHEMA = [
      UNIQUE (date, start_time, seat))`,
   `CREATE INDEX IF NOT EXISTS bookings_by_captain ON bookings (captain_id, date)`,
   `CREATE INDEX IF NOT EXISTS bookings_by_slot ON bookings (date, start_time)`,
+  `CREATE TABLE IF NOT EXISTS push_subs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, endpoint TEXT NOT NULL UNIQUE,
+     p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS push_sent (booking_id INTEGER NOT NULL, stage TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (booking_id, stage))`,
   `CREATE TABLE IF NOT EXISTS squads (
      booking_id INTEGER PRIMARY KEY, players TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS bans (
@@ -147,6 +151,102 @@ async function currentUser(env, request) {
 const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, team: u.team || '', phone: u.phone || '' });
 const isStaff = (u) => u && (u.role === 'ceo' || u.role === 'admin');
 
+// ---------- reminders sent to the captain's own browser (Web Push) ----------
+const b64u = (bytes) => b64e(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64ud = (s) => b64d(String(s).replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((String(s).length + 3) % 4));
+const concat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let i = 0; for (const p of parts) { out.set(p, i); i += p.length; } return out; };
+async function hmac(key, data) {
+  const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', k, data));
+}
+// The site's own signing keys for push messages. Made once and kept in the database, never in the code.
+async function vapidKeys(env) {
+  const read = async () => { const r = await env.DB.prepare(`SELECT val FROM settings WHERE name = 'vapid'`).first(); return r && JSON.parse(r.val); };
+  let v = await read();
+  if (!v) {
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const pub = b64u(new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)));
+    await env.DB.prepare(`INSERT OR IGNORE INTO settings (name, val) VALUES ('vapid', ?)`).bind(JSON.stringify({ pub, jwk: await crypto.subtle.exportKey('jwk', kp.privateKey) })).run();
+    v = await read();
+  }
+  return v;
+}
+async function vapidHeader(endpoint, keys, subject) {
+  const part = (o) => b64u(enc.encode(JSON.stringify(o)));
+  const unsigned = `${part({ typ: 'JWT', alg: 'ES256' })}.${part({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: subject })}`;
+  const key = await crypto.subtle.importKey('jwk', keys.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(unsigned)));
+  return `vapid t=${unsigned}.${b64u(sig)}, k=${keys.pub}`;
+}
+// Encrypts a message for one browser (RFC 8291, aes128gcm).
+async function encryptPush(sub, text) {
+  const uaPublic = b64ud(sub.p256dh), authSecret = b64ud(sub.auth);
+  const local = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const asPublic = new Uint8Array(await crypto.subtle.exportKey('raw', local.publicKey));
+  const uaKey = await crypto.subtle.importKey('raw', uaPublic, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, local.privateKey, 256));
+  const prkKey = await hmac(authSecret, shared);
+  const ikm = (await hmac(prkKey, concat(enc.encode('WebPush: info\0'), uaPublic, asPublic, new Uint8Array([1])))).slice(0, 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const prk = await hmac(salt, ikm);
+  const cek = (await hmac(prk, concat(enc.encode('Content-Encoding: aes128gcm\0'), new Uint8Array([1])))).slice(0, 16);
+  const nonce = (await hmac(prk, concat(enc.encode('Content-Encoding: nonce\0'), new Uint8Array([1])))).slice(0, 12);
+  const aes = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, aes, concat(enc.encode(text), new Uint8Array([2]))));
+  const head = new Uint8Array(86);
+  head.set(salt, 0); new DataView(head.buffer).setUint32(16, 4096); head[20] = 65; head.set(asPublic, 21);
+  return concat(head, sealed);
+}
+// Only the browsers' own push services may receive messages.
+function pushHostAllowed(endpoint, env) {
+  let u; try { u = new URL(endpoint); } catch { return false; }
+  if (env.PUSH_TEST_ORIGIN && u.origin === env.PUSH_TEST_ORIGIN) return true; // local testing only
+  return u.protocol === 'https:' && /(^|\.)(googleapis\.com|mozilla\.com|push\.apple\.com|notify\.windows\.com|mozaws\.net)$/.test(u.hostname);
+}
+async function sendPush(env, sub, message) {
+  const keys = await vapidKeys(env);
+  const site = (await env.DB.prepare(`SELECT val FROM settings WHERE name = 'site_origin'`).first())?.val || 'https://mcg.iisc.workers.dev';
+  try {
+    const res = await fetch(sub.endpoint, {
+      method: 'POST',
+      headers: { Authorization: await vapidHeader(sub.endpoint, keys, site), 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high' },
+      body: await encryptPush(sub, JSON.stringify(message)),
+    });
+    if (res.status === 404 || res.status === 410) await env.DB.prepare('DELETE FROM push_subs WHERE id = ?').bind(sub.id).run();
+    return res.ok;
+  } catch (e) { console.error('push failed', e); return false; }
+}
+// Runs every 15 minutes: reminds captains whose squad (at least 11 players) is still missing.
+async function sendReminders(env) {
+  await ensureDatabase(env);
+  const now = istNow();
+  const { results } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.team, b.captain_id,
+      (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
+    FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id
+    WHERE b.date BETWEEN ? AND ? AND b.captain_id IS NOT NULL AND COALESCE(json_array_length(q.players), 0) < ?
+      AND EXISTS (SELECT 1 FROM push_subs p WHERE p.user_id = b.captain_id)
+    ORDER BY b.date, b.start_time LIMIT 20`).bind(now.date, addDays(now.date, 2), MIN_SQUAD).all();
+  let sent = 0;
+  for (const b of results) {
+    const left = matchStart(b.date, b.start_time) - Date.now();
+    if (left <= 0 || left > 24 * HOUR) continue;
+    const stage = left <= 3 * HOUR ? '3h' : '24h';
+    if (await env.DB.prepare('SELECT 1 AS x FROM push_sent WHERE booking_id = ? AND stage = ?').bind(b.id, stage).first()) continue;
+    const { results: subs } = await env.DB.prepare('SELECT * FROM push_subs WHERE user_id = ? LIMIT 5').bind(b.captain_id).all();
+    const hrs = Math.max(1, Math.round(left / HOUR));
+    const message = {
+      title: `Squad needed: ${b.team} vs ${b.opponent || 'Open'}`,
+      body: `Your match starts in about ${hrs} hour${hrs === 1 ? '' : 's'}. Add at least ${MIN_SQUAD} players before it starts.`,
+      url: `/match?date=${b.date}&start=${encodeURIComponent(b.start_time)}`, tag: `squad-${b.id}`,
+    };
+    let ok = 0;
+    for (const sub of subs) { if (sent >= 30) break; ok += (await sendPush(env, sub, message)) ? 1 : 0; sent++; }
+    if (ok) await env.DB.prepare('INSERT OR IGNORE INTO push_sent (booking_id, stage, at) VALUES (?, ?, ?)').bind(b.id, stage, Date.now()).run();
+    if (sent >= 30) break;
+  }
+  return sent;
+}
+
 // ---------- database setup ----------
 let schemaReady = null;
 // Older databases allowed one team per slot. Move them to the two-team layout, keeping every booking.
@@ -200,11 +300,11 @@ async function getSettings(env) {
 
 // When a match starts, as a moment in time.
 const matchStart = (date, start) => Date.parse(`${date}T${start}:00Z`) - IST_OFFSET_MS;
-// Squads can be changed until this moment. A team that booked after the usual cut-off gets until the start.
-function squadDeadline(b, settings) {
-  const start = matchStart(b.date, b.start_time), usual = start - settings.squad_hours * HOUR;
-  return b.created_at > usual ? start : usual;
-}
+const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)); // "24:00" is 1440
+const matchEnd = (date, start, end) => matchStart(date, start) + Math.max(0, minutes(end) - minutes(start)) * 60000;
+// A squad of at least 11 is due before the match starts. Captains can keep changing it until
+// a set number of hours after the match ends, for last-minute changes.
+const squadDeadline = (b, settings) => matchEnd(b.date, b.start_time, b.end_time) + settings.squad_hours * HOUR;
 const cancelDeadline = (b, settings) => matchStart(b.date, b.start_time) - settings.cancel_hours * HOUR;
 
 function squadList(v) {
@@ -356,7 +456,7 @@ async function api(request, env, url, ctx = {}) {
         stmts.push(put('until', body.until));
       }
     } else fail(400, 'Please choose what to do with booking.');
-    for (const [key, label] of [['cancel_hours', 'Cancellation cut-off'], ['squad_hours', 'Squad deadline']]) {
+    for (const [key, label] of [['cancel_hours', 'Cancellation cut-off'], ['squad_hours', 'Squad editing time after the match']]) {
       if (body[key] === undefined) continue;
       const h = Number(body[key]);
       if (!Number.isInteger(h) || h < 0 || h > 336) fail(400, `${label} must be a whole number of hours from 0 to 336.`);
@@ -438,6 +538,8 @@ async function api(request, env, url, ctx = {}) {
     const list = (await q.all()).results;
     for (const b of list) {
       const raw = { date: b.date, start_time: b.start, created_at: b.created_at };
+      raw.end_time = b.end;
+      b.squad_due = matchStart(b.date, b.start);
       b.squad_deadline = squadDeadline(raw, settings);
       b.cancel_deadline = cancelDeadline(raw, settings);
     }
@@ -501,7 +603,7 @@ async function api(request, env, url, ctx = {}) {
       if (b.captain_id !== me.id) fail(403, 'You can only cancel your own bookings.');
       if (b.date < now.date || (b.date === now.date && b.start_time <= now.hm)) fail(400, 'This match has already started, so it can no longer be cancelled.');
       const s = await getSettings(env);
-      if (Date.now() >= cancelDeadline(b, s)) fail(403, `Cancellations close ${s.cancel_hours} hours before the match. Please contact an admin.`);
+      if (Date.now() >= cancelDeadline(b, s)) fail(403, `Cancellations close ${s.cancel_hours} hour${s.cancel_hours === 1 ? '' : 's'} before the match. Please contact an admin.`);
     }
     await env.DB.batch([
       env.DB.prepare('DELETE FROM squads WHERE booking_id = ?').bind(b.id),
@@ -517,7 +619,7 @@ async function api(request, env, url, ctx = {}) {
     if (!isStaff(me)) {
       if (b.captain_id !== me.id) fail(403, 'You can only change your own squad.');
       const s = await getSettings(env);
-      if (Date.now() >= squadDeadline(b, s)) fail(403, `Squad changes closed ${s.squad_hours} hours before the match. Please contact an admin.`);
+      if (Date.now() >= squadDeadline(b, s)) fail(403, `Squad changes closed ${s.squad_hours} hour${s.squad_hours === 1 ? '' : 's'} after the match. Please contact an admin.`);
     }
     const players = squadList((await readBody(request)).players);
     const { results: banned } = await env.DB.prepare('SELECT name, reason FROM bans WHERE user_id IS NULL').all();
@@ -548,11 +650,11 @@ async function api(request, env, url, ctx = {}) {
     const teams = rows.map((b) => {
       const mine = !!me && b.captain_id === me.id;
       const t = { seat: b.seat, team: b.team, players: b.players ? JSON.parse(b.players) : [], squad_updated_at: b.squad_updated_at || null,
-        squad_deadline: squadDeadline(b, s), mine };
+        squad_due: startMs, squad_deadline: squadDeadline(b, s), mine };
       if (mine || staff) {
         t.booking_id = b.id;
         t.cancel_deadline = cancelDeadline(b, s);
-        t.can_edit_squad = staff ? Date.now() < startMs + 6 * HOUR : Date.now() < t.squad_deadline;
+        t.can_edit_squad = staff ? true : Date.now() < t.squad_deadline;
         t.can_cancel = staff ? true : Date.now() < t.cancel_deadline && Date.now() < startMs;
       }
       if (staff) { t.captain = b.captain_username || null; t.phone = b.captain_phone || null; }
@@ -568,14 +670,59 @@ async function api(request, env, url, ctx = {}) {
     needStaff();
     const s = await getSettings(env);
     const { results } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.label, b.team, b.created_at, b.captain_id,
-        u.username AS captain, u.phone, COALESCE(json_array_length(q.players), 0) AS squad,
+        u.username AS captain, COALESCE(json_array_length(q.players), 0) AS squad,
+        (SELECT COUNT(*) FROM push_subs p WHERE p.user_id = b.captain_id) AS devices,
         (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
       FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id LEFT JOIN users u ON u.id = b.captain_id
       WHERE b.date >= ? AND COALESCE(json_array_length(q.players), 0) < ? ORDER BY b.date, b.start_time LIMIT 200`).bind(now.date, MIN_SQUAD).all();
     const list = results.filter((b) => matchStart(b.date, b.start_time) > Date.now()).map((b) => ({
       id: b.id, date: b.date, start: b.start_time, end: b.end_time, label: b.label, team: b.team, opponent: b.opponent,
-      captain: b.captain, phone: b.phone, squad: b.squad, squad_deadline: squadDeadline(b, s) }));
+      captain: b.captain, squad: b.squad, squad_due: matchStart(b.date, b.start_time), devices: b.devices || 0 }));
     return json({ pending: list, min_squad: MIN_SQUAD, server_ms: Date.now() });
+  }
+
+  // --- reminders on this device ---
+  if (path === '/api/push/key' && method === 'GET') {
+    needUser();
+    return json({ key: (await vapidKeys(env)).pub });
+  }
+  if (path === '/api/push/status' && method === 'GET') {
+    needUser();
+    const endpoint = url.searchParams.get('endpoint') || '';
+    const [{ n }, here] = await Promise.all([
+      env.DB.prepare('SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?').bind(me.id).first(),
+      env.DB.prepare('SELECT 1 AS x FROM push_subs WHERE user_id = ? AND endpoint = ?').bind(me.id, endpoint).first(),
+    ]);
+    return json({ devices: n, this_device: !!here });
+  }
+  if (path === '/api/push/subscribe' && method === 'POST') {
+    needUser();
+    const body = await readBody(request);
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
+    const p256dh = body.keys && typeof body.keys.p256dh === 'string' ? body.keys.p256dh : '';
+    const auth = body.keys && typeof body.keys.auth === 'string' ? body.keys.auth : '';
+    if (!pushHostAllowed(endpoint, env) || endpoint.length > 1000 || !/^[A-Za-z0-9_-]{80,100}$/.test(p256dh) || !/^[A-Za-z0-9_-]{16,30}$/.test(auth)) fail(400, 'This browser sent a reminder setting the site cannot use.');
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO push_subs (user_id, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`).bind(me.id, endpoint, p256dh, auth, Date.now()),
+      env.DB.prepare(`INSERT OR REPLACE INTO settings (name, val) VALUES ('site_origin', ?)`).bind(url.origin),
+    ]);
+    return json({ ok: true });
+  }
+  if (path === '/api/push/unsubscribe' && method === 'POST') {
+    needUser();
+    const body = await readBody(request);
+    await env.DB.prepare('DELETE FROM push_subs WHERE user_id = ? AND endpoint = ?').bind(me.id, String(body.endpoint || '')).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/push/test' && method === 'POST') {
+    needUser();
+    const { results: subs } = await env.DB.prepare('SELECT * FROM push_subs WHERE user_id = ? LIMIT 5').bind(me.id).all();
+    if (!subs.length) fail(400, 'Reminders are not turned on for any of your devices yet.');
+    let ok = 0;
+    for (const sub of subs) ok += (await sendPush(env, sub, { title: 'Reminders are on', body: 'You will get squad reminders for your matches on this device.', url: '/dashboard#mine', tag: 'test' })) ? 1 : 0;
+    if (!ok) fail(502, 'The reminder could not be delivered. Turn reminders off and on again on this device.');
+    return json({ ok: true, delivered: ok });
   }
 
   // --- user accounts ---
@@ -625,6 +772,7 @@ async function api(request, env, url, ctx = {}) {
     if (method === 'DELETE') {
       await env.DB.batch([
         env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id),
+        env.DB.prepare('DELETE FROM push_subs WHERE user_id = ?').bind(target.id),
         env.DB.prepare('DELETE FROM users WHERE id = ?').bind(target.id),
       ]);
       return json({ ok: true });
@@ -674,5 +822,9 @@ export default {
       console.error(e);
       return json({ error: 'Something went wrong on the server. Please try again.' }, 500);
     }
+  },
+  // Every 15 minutes (see wrangler.jsonc): squad reminders.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(sendReminders(env).catch((e) => console.error('reminders failed', e)));
   },
 };
