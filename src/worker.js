@@ -95,6 +95,8 @@ const SCHEMA = [
      id INTEGER PRIMARY KEY AUTOINCREMENT, booking_id INTEGER NOT NULL, at INTEGER NOT NULL, user_id INTEGER, who TEXT, role TEXT,
      team TEXT NOT NULL, added TEXT NOT NULL DEFAULT '[]', removed TEXT NOT NULL DEFAULT '[]', players TEXT NOT NULL DEFAULT '[]')`,
   `CREATE INDEX IF NOT EXISTS squad_history_by_booking ON squad_history (booking_id, id)`,
+  // Unexpected server errors, so the CEO can see what went wrong.
+  `CREATE TABLE IF NOT EXISTS server_errors (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, method TEXT, path TEXT, user TEXT, message TEXT)`,
 ];
 
 // Columns added after the first version. Older databases get them on the next visit.
@@ -619,8 +621,11 @@ async function addMissingColumns(env) {
   const tables = [...new Set(NEW_COLUMNS.map((c) => c[0]))];
   const info = await env.DB.batch(tables.map((t) => env.DB.prepare(`PRAGMA table_info(${t})`)));
   const have = Object.fromEntries(tables.map((t, i) => [t, new Set(info[i].results.map((c) => c.name))]));
-  const add = NEW_COLUMNS.filter(([t, c]) => !have[t].has(c)).map(([t, c, type]) => env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${type}`));
-  if (add.length) await env.DB.batch(add);
+  // One column at a time: if another copy of the server added it a moment ago, that is fine.
+  for (const [t, c, type] of NEW_COLUMNS.filter(([t, c]) => !have[t].has(c))) {
+    try { await env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${type}`).run(); }
+    catch (e) { if (!/duplicate column/i.test(String(e && e.message || e))) throw e; }
+  }
   // Players registered before designations were asked: students had an SR No., RAs and postdocs a membership No.
   await env.DB.prepare(`UPDATE players SET designation = CASE id_type WHEN 'sr' THEN 'student' WHEN 'gymkhana' THEN 'ra' END
     WHERE designation IS NULL AND id_type IN ('sr', 'gymkhana')`).run();
@@ -797,6 +802,7 @@ async function api(request, env, url, ctx = {}) {
 
   const ready = await ensureDatabase(env);
   const me = await currentUser(env, request);
+  ctx.me = me;
   if (me && me.renewCookie) ctx.renewCookie = me.renewCookie;
   // Logged in and has confirmed their details for this login.
   const needUser = () => {
@@ -1797,6 +1803,12 @@ async function api(request, env, url, ctx = {}) {
     return json({ ok: true, to: me.email });
   }
 
+  if (path === '/api/server-errors' && method === 'GET') {
+    needUser();
+    if (me.role !== 'ceo') fail(403, 'Only the CEO can see this.');
+    const { results } = await env.DB.prepare('SELECT id, at, method, path, user, message FROM server_errors ORDER BY id DESC LIMIT 20').all();
+    return json({ errors: results });
+  }
   if (path === '/api/activity' && method === 'GET') {
     needStaff();
     const before = Number(url.searchParams.get('before')) || 9e15;
@@ -1814,15 +1826,24 @@ export default {
   async fetch(request, env, ectx) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    const ctx = { waitUntil: (p) => ectx && ectx.waitUntil(p) };
     try {
-      const ctx = { waitUntil: (p) => ectx && ectx.waitUntil(p) };
       const res = await api(request, env, url, ctx);
       if (ctx.renewCookie && !/^\/api\/(login|logout)/.test(url.pathname)) res.headers.append('set-cookie', ctx.renewCookie);
       return res;
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message, ...(e.extra || {}) }, e.status);
       console.error(e);
-      return json({ error: 'Something went wrong on the server. Please try again.' }, 500);
+      // Keep a record (shown to the CEO under Account), and give a reference number.
+      const message = String((e && (e.stack || e.message)) || e).slice(0, 1500);
+      let ref = '';
+      try {
+        const r = await env.DB.prepare('INSERT INTO server_errors (at, method, path, user, message) VALUES (?, ?, ?, ?, ?)')
+          .bind(Date.now(), request.method, url.pathname, ctx.me ? ctx.me.username : null, message).run();
+        ref = ` (ref ${r.meta.last_row_id})`;
+      } catch {}
+      const detail = ctx.me && ctx.me.role === 'ceo' ? ` Details: ${String(e && e.message || e).slice(0, 300)}` : '';
+      return json({ error: `Something went wrong on the server${ref}. Please try again.${detail}` }, 500);
     }
   },
   // Every 15 minutes (see wrangler.jsonc): squad reminders.

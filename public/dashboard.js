@@ -77,7 +77,10 @@
       : `<p style="margin:0"><span class="badge ok">Set up</span> Alerts are sent from <b>${esc(a.sender)}</b>.${a.last_ok ? ` Last email sent ${esc(stamp(a.last_ok))}.` : ''}${a.waiting ? ` ${a.waiting} waiting to go out.` : ''}</p>
          ${a.last_error ? `<p class="notice bad" style="margin:0">Last problem (${esc(stamp(a.last_error.at))}): ${esc(a.last_error.error)}</p>` : ''}
          <div class="team-tools"><button class="btn" type="button" data-act="email-test">Send a test email to me</button></div>`;
-    return `<div class="card stack-gap"><h3 style="margin:0">Email sending (CEO)</h3>${status}</div>`;
+    const errs = await api('/api/server-errors').then((r) => r.errors).catch(() => []);
+    const problems = errs.length ? `<details class="card"><summary><b>Server problems (${errs.length})</b> <span class="sub">Send a screenshot of these if something is not working</span></summary>
+        <ul class="list log" style="margin-top:10px">${errs.map((x) => `<li class="log-row"><time>${esc(stamp(x.at))}<br>ref ${x.id}</time><span><b>${esc(x.method)} ${esc(x.path)}</b>${x.user ? ` · ${esc(x.user)}` : ''}</span><span class="what" style="font-size:13px;white-space:pre-wrap">${esc(x.message.split('\n').slice(0, 4).join('\n'))}</span></li>`).join('')}</ul></details>` : '';
+    return `<div class="card stack-gap"><h3 style="margin:0">Email sending (CEO)</h3>${status}</div>${problems}`;
   }
   function emailClick(e) {
     const t = e.target.closest('[data-act="email-test"]');
