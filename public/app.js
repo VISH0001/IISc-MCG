@@ -52,9 +52,10 @@ const VENUE = {
       ? `${booked} of ${day.slots.length} slots were booked`
       : `${open} of ${day.slots.length} slots have space`;
     const line = bookingLine(data.booking);
-    $('status').textContent = line;
+    $('status').innerHTML = esc(line) + (data.booking.state === 'scheduled' ? '<span class="countdown" id="countdown"></span>' : '');
     $('status').className = 'status ' + data.booking.state;
     $('status').hidden = !line;
+    startCountdown();
     updateNav();
   }
 
@@ -88,10 +89,26 @@ const VENUE = {
     $('next').disabled = x + w >= strip.scrollWidth - 2;
   }
 
+  // Waiting for booking to open: count down every second, then reload the moment it opens.
+  let timer = null;
+  function startCountdown() {
+    clearInterval(timer); timer = null;
+    const b = state.data.booking;
+    if (b.state !== 'scheduled' || !b.open_at) return;
+    const offset = state.data.server_ms - state.loadedAt; // this phone's clock against the server's
+    const tick = () => {
+      const left = b.open_at - (Date.now() + offset), el = $('countdown');
+      if (left <= 0) { clearInterval(timer); timer = null; if (el) el.textContent = 'Opening now…'; return setTimeout(load, 800); }
+      if (el) el.textContent = `Opens in ${MCG.leftText(left)}`;
+    };
+    tick(); timer = setInterval(tick, 1000);
+  }
+
   async function load() {
     try {
       const today = MCG.nowIST().date;
       state.data = await api(`/api/schedule?from=${addDays(today, -BACK)}&days=${BACK + AHEAD + 1}`);
+      state.loadedAt = Date.now();
       render();
     } catch (e) {
       $('slots').innerHTML = `<li class="empty">${esc(e.message)}</li>`;

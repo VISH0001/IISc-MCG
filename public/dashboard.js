@@ -5,11 +5,7 @@
   const panel = $('panel');
   let me = null, myBan = null, seq = 0, timer = null;
 
-  const TABS = {
-    captain: [['book', 'Book a slot'], ['mine', 'My bookings'], ['players', 'Players'], ['account', 'Account']],
-    admin: [['bookings', 'Bookings'], ['squads', 'Squads'], ['players', 'Players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['bans', 'Bans'], ['activity', 'Activity log'], ['account', 'Account']],
-    ceo: [['bookings', 'Bookings'], ['squads', 'Squads'], ['players', 'Players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['activity', 'Activity log'], ['account', 'Account']],
-  };
+  const TABS = MCG.TABS;
   const ROLE = { ceo: 'CEO', admin: 'Admin', captain: 'Captain' };
   const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
 
@@ -151,10 +147,7 @@
           const left = book.openAt - (Date.now() + book.offset);
           const el = document.getElementById('countdown');
           if (left <= 0) { clearInterval(timer); timer = null; return refresh(); }
-          if (el && left < 24 * 3600000) {
-            const sec = Math.ceil(left / 1000), h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, x = sec % 60;
-            el.textContent = `Opens in ${h ? h + 'h ' : ''}${m}m ${String(x).padStart(2, '0')}s.`;
-          }
+          if (el) el.textContent = `Opens in ${MCG.leftText(left)}.`;
         };
         tick(); timer = setInterval(tick, 1000);
       }

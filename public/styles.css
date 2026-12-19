@@ -65,7 +65,11 @@ button { font: inherit; color: inherit; cursor: pointer; min-height: 44px; borde
 .menu[open] > summary::after { transform: translateY(2px) rotate(-135deg); }
 .menu-list { position: absolute; right: 0; top: calc(100% + 8px); min-width: 220px; display: grid; padding: 6px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 14px 40px rgba(0,0,0,.28); }
 .menu-list a { display: flex; align-items: center; min-height: 46px; padding: 0 14px; border-radius: 10px; color: var(--ink); text-decoration: none; font-weight: 600; text-shadow: none; }
-.menu-list a:hover { background: var(--soft); }
+.menu-list a:hover, .menu-list button:hover { background: var(--soft); }
+.menu-list { max-height: calc(100dvh - 90px); overflow-y: auto; }
+.menu-list button { display: flex; align-items: center; min-height: 46px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--red); font-weight: 600; text-align: left; text-shadow: none; }
+.menu-sep { height: 1px; margin: 6px 8px; background: var(--line); }
+.menu-who { margin: 2px 14px 4px; font-size: 13px; font-weight: 700; color: var(--mute); text-shadow: none; overflow-wrap: anywhere; }
 .menu-list a[aria-current="page"] { color: var(--field); background: var(--soft); }
 .days button { display: grid; justify-items: center; padding: 8px 2px 12px; border-radius: 16px; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.28); color: #fff; position: relative; overflow: hidden; min-height: 68px; text-shadow: 0 1px 6px rgba(0,0,0,.35); transition: background .2s; }
 .days button:hover { background: rgba(255,255,255,.22); }
@@ -106,6 +110,7 @@ main.wrap { padding-top: 26px; padding-bottom: 40px; }
 .status { margin: 0 0 18px; padding: 10px 14px; border-radius: 12px; background: var(--soft); border-inline-start: 4px solid var(--mute); font-weight: 600; }
 .status.open { border-color: var(--ok); }
 .status.scheduled { border-color: #d4a017; }
+.countdown { display: block; margin-top: 4px; font: 700 26px/1.2 "Barlow Condensed", Barlow, sans-serif; font-variant-numeric: tabular-nums; color: var(--field); }
 .login-btn { position: absolute; top: 18px; right: 16px; display: inline-flex; align-items: center; min-height: 44px; padding: 0 20px; border-radius: 999px; color: #fff; font-weight: 700; text-decoration: none; text-shadow: 0 1px 8px rgba(0,0,0,.4); background: linear-gradient(135deg, rgba(255,255,255,.2), rgba(255,255,255,.06)), rgba(14, 40, 70, .38); }
 .login-btn:hover { background-color: rgba(255,255,255,.18); }
 

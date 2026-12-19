@@ -37,6 +37,14 @@ const MCG = (() => {
   }
 
   // The header menu on the public pages: closes when you tap elsewhere, and shows Dashboard when logged in.
+  // Dashboard sections for each role, used by the dashboard tabs and the header menu.
+  const TABS = {
+    captain: [['book', 'Book a slot'], ['mine', 'My bookings'], ['players', 'Players'], ['account', 'Account']],
+    admin: [['bookings', 'Bookings'], ['squads', 'Squads'], ['players', 'Players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['bans', 'Bans'], ['activity', 'Activity log'], ['account', 'Account']],
+    ceo: [['bookings', 'Bookings'], ['squads', 'Squads'], ['players', 'Players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['activity', 'Activity log'], ['account', 'Account']],
+  };
+
+  // Header menu. Once logged in, it lists your dashboard sections directly, then Log out.
   function initMenu() {
     const menu = document.querySelector('details.menu');
     if (!menu) return;
@@ -44,7 +52,17 @@ const MCG = (() => {
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary').focus(); } });
     api('/api/me').then((r) => {
       if (!r.user) return;
-      for (const a of document.querySelectorAll('[data-login]')) { a.textContent = 'Dashboard'; a.href = '/dashboard'; }
+      const login = menu.querySelector('[data-login]'), list = TABS[r.user.role] || [];
+      if (!login) return;
+      login.insertAdjacentHTML('beforebegin', `<div class="menu-sep" role="separator"></div><p class="menu-who">${esc(r.user.role === 'captain' && r.user.team ? r.user.team : r.user.name || r.user.username)}</p>`
+        + list.map(([k, label]) => `<a href="/dashboard#${k}">${esc(label)}</a>`).join('')
+        + '<button type="button" class="menu-out">Log out</button>');
+      login.remove();
+      menu.querySelector('.menu-out').addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        try { await api('/api/logout', { method: 'POST' }); } catch {}
+        location.reload();
+      });
     }).catch(() => {});
   }
 
@@ -68,11 +86,17 @@ const MCG = (() => {
     return 'Booking is closed right now.';
   }
 
+  // Time left as "2d 5h 03m 09s" (days and hours only when there are any)
+  function leftText(ms) {
+    const sec = Math.max(0, Math.ceil(ms / 1000)), d = Math.floor(sec / 86400), h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60, x = sec % 60;
+    return `${d ? d + 'd ' : ''}${d || h ? h + 'h ' : ''}${String(m).padStart(d || h ? 2 : 1, '0')}m ${String(x).padStart(2, '0')}s`;
+  }
+
   // "Open", "Team A vs Open" or "Team A vs Team B"
   const matchText = (bookings) => {
     const t = [...(bookings || [])].sort((a, b) => a.seat - b.seat).map((b) => b.team);
     return t.length === 0 ? 'Open' : t.length === 1 ? `${t[0]} vs Open` : `${t[0]} vs ${t[1]}`;
   };
 
-  return { initMenu, matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine };
+  return { initMenu, matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, leftText, TABS };
 })();

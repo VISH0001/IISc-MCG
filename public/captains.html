@@ -53,7 +53,6 @@
       $('list').innerHTML = list.map((c) => {
         const tel = c.phone ? c.phone.replace(/[^\d+]/g, '') : '';
         return `<li class="card cap">
-          <p class="kicker-dark">Team</p>
           <h2>${esc(c.team)}</h2>
           ${c.name ? `<p class="cap-name">${esc(c.name)}</p>
           <p class="cap-links">${tel ? `<a href="tel:${esc(tel.length === 10 ? '+91' + tel : tel)}">📞 ${esc(c.phone)}</a>` : ''}${c.email ? `<a href="mailto:${esc(c.email)}">✉️ ${esc(c.email)}</a>` : ''}</p>`
