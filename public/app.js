@@ -17,12 +17,9 @@ const VENUE = {
   // One day: its heading and its slots.
   function daySection(d, data) {
     const td = data.today, per = data.teams_per_slot || 2;
-    let open = 0, booked = 0;
     const items = d.slots.map((s) => {
       const over = d.date < td || (d.date === td && s.start <= data.now);
       const n = s.bookings.length;
-      if (n) booked++;
-      if (!over && n < per) open++;
       const kind = over ? 'over' : n >= per ? 'booked' : n ? 'half' : 'open';
       const text = over && !n ? 'Not booked' : MCG.matchText(s.bookings);
       const link = n ? `/match?date=${encodeURIComponent(d.date)}&start=${encodeURIComponent(s.start)}` : '';
@@ -32,10 +29,9 @@ const VENUE = {
         <span class="st">${esc(text)}</span>${link ? `<span class="more">View squad →</span>
         <a class="cover" href="${esc(link)}" aria-label="View squad: ${esc(text)}, ${esc(t12(s.start))}"></a>` : ''}</li>`;
     }).join('');
-    const summary = !d.slots.length ? 'No slots' : d.date < td ? `${booked} of ${d.slots.length} slots were booked` : `${open} of ${d.slots.length} slots have space`;
     return `<section class="day${d.date === td ? ' is-today' : ''}${d.date < td ? ' is-past' : ''}" id="d-${esc(d.date)}">
-      <div class="day-h"><h2>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}${d.date === td ? ' <span class="today-tag">Today</span>' : ''}</h2><p class="summary">${esc(summary)}</p></div>
-      ${items ? `<ul class="slots">${items}</ul>` : ''}</section>`;
+      <div class="day-h"><h2>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}${d.date === td ? ' <span class="today-tag">Today</span>' : ''}</h2></div>
+      ${items ? `<ul class="slots">${items}</ul>` : '<p class="hint" style="margin:0">No slots.</p>'}</section>`;
   }
 
   // The last day shown: the end of the booking cycle (or today if there is none),
@@ -66,8 +62,10 @@ const VENUE = {
     jump();
   }
   function renderPast() {
-    const days = state.past.days.filter((d) => d.date < state.data.today && d.slots.length);
-    $('past').innerHTML = days.map((d) => daySection(d, state.data)).join('') || '<p class="empty-note">No slots in the last 30 days.</p>';
+    const days = state.past.days.filter((d) => d.date < state.data.today && d.slots.length).reverse(); // newest first
+    $('past').innerHTML = `<p class="section-label">Earlier days, newest first</p>`
+      + (days.map((d) => daySection(d, state.data)).join('') || '<p class="empty-note">No slots in the last 30 days.</p>')
+      + `<p class="section-label">From today</p>`;
   }
 
   // A link to a date (#d=2026-12-24) scrolls to it, once.
@@ -86,15 +84,15 @@ const VENUE = {
     try {
       const today = state.data.today;
       state.past = await api(`/api/schedule?from=${addDays(today, -BACK)}&days=${BACK}`);
-      const before = document.documentElement.scrollHeight;
       renderPast();
-      btn.hidden = true;
-      // Keep what was on screen where it was; the earlier days appear above it.
+      btn.disabled = false; btn.textContent = 'Hide earlier days';
       if (keepPlace) $('past').scrollIntoView({ block: 'start' });
-      else window.scrollBy(0, document.documentElement.scrollHeight - before);
     } catch (e) { MCG.toast(e.message, true); btn.disabled = false; }
   }
-  $('earlier').addEventListener('click', () => showEarlier(true));
+  $('earlier').addEventListener('click', () => {
+    if (state.past) { state.past = null; $('past').innerHTML = ''; $('earlier').textContent = 'Show earlier days'; return; }
+    showEarlier(true);
+  });
 
   // Waiting for booking to open: count down every second, then reload the moment it opens.
   let timer = null;
