@@ -107,8 +107,9 @@ Never put these values in this repository.
   Codes work for 10 minutes, allow 5 tries, and at most 5 can be asked for per hour.
 - Changing the email (Account > Your details) also needs a code sent to the new address. A new email means a
   new person: all other sessions of that login are logged out and its phone notifications are removed.
-- A captain can be logged in on at most two devices: one phone or tablet and one computer. Logging in (code
-  entered) on another device of the same kind logs out the older one. Admins and the CEO have no limit.
+- Every login (captains, admins and the CEO) can be open on at most two devices: one phone or tablet and one
+  computer. Logging in (details confirmed, code entered where needed) on another device of the same kind logs out
+  the older one.
 - The CEO login does not need a code. If email is not set up (no SMTP secrets), no codes are asked for.
 
 ## History and logs

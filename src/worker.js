@@ -919,9 +919,9 @@ async function api(request, env, url, ctx = {}) {
       env.DB.prepare('DELETE FROM email_codes WHERE token_hash = ?').bind(me.tokenHash),
     ];
     const newPerson = emailChanged && !!me.email;
-    // Captains: one login on a phone or tablet and one on a computer. A newer login on the same kind of device
-    // logs out the older one (logins from before this rule have no device and are logged out too).
-    if (me.role === 'captain' && !me.confirmed) {
+    // Everyone (captains, admins and the CEO): one login on a phone or tablet and one on a computer. A newer login
+    // on the same kind of device logs out the older one (logins from before this rule have no device and are logged out too).
+    if (!me.confirmed) {
       const dev = (await env.DB.prepare('SELECT device FROM sessions WHERE token_hash = ?').bind(me.tokenHash).first())?.device || 'computer';
       stmts.push(
         env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 1 AND (device = ? OR device IS NULL)').bind(me.id, me.tokenHash, dev),
