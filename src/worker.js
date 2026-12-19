@@ -81,6 +81,15 @@ const SCHEMA = [
      label TEXT NOT NULL DEFAULT '', team TEXT NOT NULL, captain_id INTEGER, action TEXT NOT NULL, user_id INTEGER, who TEXT, role TEXT,
      players TEXT NOT NULL DEFAULT '[]')`,
   `CREATE INDEX IF NOT EXISTS booking_history_by_id ON booking_history (id)`,
+  // One-time login codes sent by email, tied to one login session.
+  `CREATE TABLE IF NOT EXISTS email_codes (
+     token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL,
+     tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 1, first_sent INTEGER NOT NULL)`,
+  // Changes to a login's name, email, mobile and team, with who made them.
+  `CREATE TABLE IF NOT EXISTS user_history (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, at INTEGER NOT NULL, by_id INTEGER, who TEXT, role TEXT,
+     action TEXT NOT NULL, changes TEXT NOT NULL DEFAULT '[]')`,
+  `CREATE INDEX IF NOT EXISTS user_history_by_user ON user_history (user_id, id)`,
 ];
 
 // Columns added after the first version. Older databases get them on the next visit.
@@ -160,6 +169,9 @@ function email(v, iiscOnly = false) {
   if (iiscOnly && !/@iisc\.ac\.in$/.test(s)) fail(400, 'Please enter an IISc email address (ending in @iisc.ac.in).');
   return s;
 }
+// Captains and admins log in with an IISc email (name@iisc.ac.in, or a department address ending in iisc.ac.in).
+const isIiscEmail = (s) => /@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(s);
+const needsCode = (env, u) => u && (u.role === 'captain' || u.role === 'admin') && emailReady(env);
 function optDate(v, what) {
   if (v === undefined || v === null || v === '') return null;
   if (!isDate(v)) fail(400, `Please pick a valid ${what}.`);
@@ -507,7 +519,10 @@ async function sendReminders(env) {
     }
   }
   if (stamps.length) await env.DB.batch(stamps);
-  await env.DB.prepare('DELETE FROM outbox WHERE created_at < ?').bind(Date.now() - 30 * 86400000).run();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM outbox WHERE created_at < ?').bind(Date.now() - 30 * 86400000),
+    env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(Date.now() - 86400000),
+  ]);
   return deliverAlerts(env, 35);
 }
 
@@ -818,7 +833,28 @@ async function api(request, env, url, ctx = {}) {
   if (path === '/api/me' && method === 'GET') {
     if (!me) return json({ user: null });
     const ban = me.role === 'captain' ? await teamBan(env, me.id, now.date) : null;
-    return json({ user: publicUser(me), confirmed: !!me.confirmed, ban });
+    return json({ user: publicUser(me), confirmed: !!me.confirmed, ban, code_needed: needsCode(env, me), iisc_only: me.role !== 'ceo' });
+  }
+  // Send a 6-digit code to the email the captain or admin entered. The login only completes once it is typed in.
+  if (path === '/api/me/code' && method === 'POST') {
+    if (!me) fail(401, 'Please log in.');
+    if (!needsCode(env, me)) fail(400, 'No code is needed.');
+    const body = await readBody(request);
+    const mail = email(body.email);
+    if (!isIiscEmail(mail)) fail(400, 'Please use your IISc email (ending in iisc.ac.in).');
+    const prev = await env.DB.prepare('SELECT * FROM email_codes WHERE token_hash = ?').bind(me.tokenHash).first();
+    const fresh = !prev || Date.now() - prev.first_sent > HOUR;
+    if (prev && Date.now() - prev.sent_at < 30000) fail(429, 'A code was just sent. Please wait 30 seconds before asking for another.');
+    if (!fresh && prev.sends >= 5) fail(429, 'Too many codes asked for. Please try again in an hour.');
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+    const at = Date.now();
+    try {
+      await sendEmail(env, mail, `Your IISc MCG login code: ${code}`,
+        `Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to finish logging in as ${me.username}. It works for 10 minutes.\n\nIf you did not try to log in, you can ignore this email.\n\n— IISc Main Cricket Ground booking site`);
+    } catch (e) { fail(502, `The code could not be emailed: ${e.message}`); }
+    await env.DB.prepare(`INSERT OR REPLACE INTO email_codes (token_hash, email, code_hash, expires_at, tries, sent_at, sends, first_sent) VALUES (?, ?, ?, ?, 0, ?, ?, ?)`)
+      .bind(me.tokenHash, mail, await sha256(code + me.tokenHash), at + 10 * 60000, at, fresh ? 1 : prev.sends + 1, fresh ? at : prev.first_sent).run();
+    return json({ ok: true, sent_to: mail });
   }
   // Name, email and mobile: asked on the first login, and shown for confirming on each new login.
   if (path === '/api/me/profile' && method === 'POST') {
@@ -827,13 +863,38 @@ async function api(request, env, url, ctx = {}) {
     const name = text(body.name, 60, 'your name');
     if (name.length < 2) fail(400, 'Please enter your full name.');
     const mail = email(body.email), phone = mobile(body.phone);
-    const changed = name !== (me.name || '') || mail !== (me.email || '') || phone !== (me.phone || '');
-    await env.DB.batch([
+    const emailChanged = mail !== (me.email || '');
+    if (me.role !== 'ceo' && !isIiscEmail(mail)) fail(400, 'Please use your IISc email (ending in iisc.ac.in).');
+    // A new login, or a new email: the code sent to that email must be entered first.
+    if (needsCode(env, me) && (!me.confirmed || emailChanged)) {
+      const c = await env.DB.prepare('SELECT * FROM email_codes WHERE token_hash = ?').bind(me.tokenHash).first();
+      const code = String(body.code ?? '').replace(/\s/g, '');
+      if (!c || c.email !== mail) fail(400, `We need to check ${mail}. Tap "Send code" and enter the code from the email.`, { code_required: true });
+      if (Date.now() > c.expires_at) fail(400, 'That code has expired. Please ask for a new one.', { code_required: true });
+      if (c.tries >= 5) fail(429, 'Too many wrong codes. Please ask for a new one.', { code_required: true });
+      if (!/^\d{6}$/.test(code) || !sameString(await sha256(code + me.tokenHash), c.code_hash)) {
+        await env.DB.prepare('UPDATE email_codes SET tries = tries + 1 WHERE token_hash = ?').bind(me.tokenHash).run();
+        fail(400, `That code is not right. ${4 - c.tries > 0 ? `${4 - c.tries} ${4 - c.tries === 1 ? 'try' : 'tries'} left.` : 'Please ask for a new one.'}`, { code_required: true });
+      }
+    }
+    const changes = [];
+    for (const [label, from, to] of [['Name', me.name || '', name], ['Email', me.email || '', mail], ['Mobile', me.phone || '', phone]]) if (from !== to) changes.push({ field: label, from, to });
+    const stmts = [
       env.DB.prepare('UPDATE users SET name = ?, email = ?, phone = ? WHERE id = ?').bind(name, mail, phone, me.id),
       env.DB.prepare('UPDATE sessions SET confirmed = 1 WHERE token_hash = ?').bind(me.tokenHash),
-    ]);
-    if (changed) await act(env, { ...me, name }, me.name ? 'Updated own details' : 'Added own details', `${name} · ${mail} · ${phone}`);
-    return json({ ok: true, user: publicUser({ ...me, name, email: mail, phone }) });
+      env.DB.prepare('DELETE FROM email_codes WHERE token_hash = ?').bind(me.tokenHash),
+    ];
+    const newPerson = emailChanged && !!me.email;
+    if (changes.length) stmts.push(env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(me.id, Date.now(), me.id, whoName({ ...me, name }), me.role, me.name ? (newPerson ? 'Changed details (new email)' : 'Changed details') : 'Added details', JSON.stringify(changes)));
+    // A new email means a new person on this login: log out everywhere else and drop the old phones' notifications.
+    if (newPerson) stmts.push(
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(me.id, me.tokenHash),
+      env.DB.prepare('DELETE FROM push_subs WHERE user_id = ?').bind(me.id),
+    );
+    await env.DB.batch(stmts);
+    if (changes.length) await act(env, { ...me, name }, me.name ? 'Updated own details' : 'Added own details', changes.map((c) => `${c.field}: ${c.from || '(none)'} → ${c.to}`).join(' · ') + (newPerson ? ' · logged out on other devices' : ''));
+    return json({ ok: true, user: publicUser({ ...me, name, email: mail, phone }), logged_out_others: newPerson });
   }
   if (path === '/api/me/password' && method === 'POST') {
     needUser();
@@ -1536,6 +1597,14 @@ async function api(request, env, url, ctx = {}) {
     await act(env, me, role === 'admin' ? 'Created admin login' : 'Created captain login', role === 'admin' ? name : `${team} (${name})`);
     return json({ ok: true });
   }
+  if ((m = path.match(/^\/api\/users\/(\d+)\/history$/)) && method === 'GET') {
+    needStaff();
+    const target = await env.DB.prepare('SELECT id, username, role, team, name, email, phone, created_at FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
+    if (!canManage(target)) fail(403, 'Only the CEO can see this.');
+    const { results } = await env.DB.prepare('SELECT at, who, role, action, changes FROM user_history WHERE user_id = ? ORDER BY id DESC LIMIT 200').bind(target.id).all();
+    return json({ user: { id: target.id, username: target.username, team: target.team, name: target.name, email: target.email, phone: target.phone, created_at: target.created_at },
+      entries: results.map((h) => ({ ...h, changes: JSON.parse(h.changes || '[]') })) });
+  }
   if ((m = path.match(/^\/api\/users\/(\d+)$/))) {
     needStaff();
     const target = await env.DB.prepare('SELECT id, username, role, team FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
@@ -1556,6 +1625,11 @@ async function api(request, env, url, ctx = {}) {
         notes.push(`team renamed to ${team}`);
       }
       if (!stmts.length) fail(400, 'Nothing to change.');
+      const hc = [];
+      if (target.role === 'captain' && body.team !== undefined && text(body.team, 60, 'the team name') !== target.team) hc.push({ field: 'Team', from: target.team || '', to: text(body.team, 60, 'the team name') });
+      if (body.password !== undefined) hc.push({ field: 'Password', from: '', to: 'reset (logged out everywhere)' });
+      stmts.push(env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(target.id, Date.now(), me.id, whoName(me), me.role, 'Changed by ' + (me.role === 'ceo' ? 'the CEO' : 'an admin'), JSON.stringify(hc)));
       await env.DB.batch(stmts);
       await act(env, me, 'Changed login', `${who}: ${notes.join(', ')}`);
       return json({ ok: true });
@@ -1564,6 +1638,7 @@ async function api(request, env, url, ctx = {}) {
       await env.DB.batch([
         env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id),
         env.DB.prepare('DELETE FROM push_subs WHERE user_id = ?').bind(target.id),
+        env.DB.prepare('DELETE FROM user_history WHERE user_id = ?').bind(target.id),
         env.DB.prepare('DELETE FROM users WHERE id = ?').bind(target.id),
       ]);
       await act(env, me, 'Deleted login', who);

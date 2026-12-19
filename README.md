@@ -98,12 +98,23 @@ Email goes out through an SMTP account, for example a Gmail account with an app 
 Optional: `SMTP_HOST` (default smtp.gmail.com), `SMTP_PORT` (default 465, TLS), `SMTP_FROM_NAME`.
 Never put these values in this repository.
 
+## Logging in with an IISc email (captains and admins)
+
+- Captains and admins must use an email ending in iisc.ac.in. On every new login (new browser or after logging
+  out), the site emails a 6-digit code to that address; the login completes only after the code is entered.
+  Codes work for 10 minutes, allow 5 tries, and at most 5 can be asked for per hour.
+- Changing the email (Account > Your details) also needs a code sent to the new address. A new email means a
+  new person: all other sessions of that login are logged out and its phone notifications are removed.
+- The CEO login does not need a code. If email is not set up (no SMTP secrets), no codes are asked for.
+
 ## History and logs
 
 - **Booking history** (admins): every booking, cancellation and removal, kept for good, with the squad a
   cancelled booking had.
 - **Player history** (admins): who added each player, and every change since (name, department, email,
   mobile, designation, SR / membership No.), with who made it.
+- **Login history** (Captains tab for admins, Admins tab for the CEO): every change to a login's name, email,
+  mobile and team, and password resets, with who made them.
 - **Activity log**: admins see everyone's actions except the CEO's; the CEO sees everything.
 
 ## One-date slots

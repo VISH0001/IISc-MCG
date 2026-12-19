@@ -242,32 +242,70 @@
   };
 
   // ---------- everyone: your details (asked on the first login, confirmed on every new login) ----------
+  // Captains and admins use an IISc email, checked with a 6-digit code sent to it (on each new login, and when the email changes).
+  let codeNeeded = false, iiscOnly = false;
   const detailFields = (u) => `<div class="grid-form">
       <label class="f">Your full name<input name="name" maxlength="60" autocomplete="name" value="${esc(u.name)}" required></label>
-      <label class="f">Email<input name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" value="${esc(u.email)}" required></label>
+      <label class="f">${iiscOnly ? 'IISc email (ending in iisc.ac.in)' : 'Email'}<input name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" value="${esc(u.email)}"${iiscOnly ? ' placeholder="name@iisc.ac.in"' : ''} required></label>
       <label class="f">Mobile number<input name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="16" placeholder="10 digits" value="${esc(u.phone)}" required></label>
+    </div>
+    <div class="code-box stack-gap" data-code-box hidden>
+      <p class="notice wait" style="margin:0" data-code-note></p>
+      <label class="f">6-digit code from the email<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></label>
+      <p class="hint" style="margin:0">No email? Check spam, or <button type="button" class="linkish" data-act="code-resend">send a new code</button>.</p>
     </div>`;
-  const saveDetails = async (form) => {
-    const f = fields(form);
-    if (!f.name.trim() || !f.email.trim() || !f.phone.trim()) throw new Error('Please fill in your name, email and mobile number.');
-    const r = await api('/api/me/profile', { method: 'POST', body: f });
+  // Saves the details form. When a code is needed it first emails one, then asks for it. Returns true once saved.
+  async function submitDetails(form, { firstLogin }) {
+    const f = fields(form), box = form.querySelector('[data-code-box]'), btn = form.querySelector('button[type="submit"]');
+    f.email = f.email.trim().toLowerCase();
+    if (!f.name.trim() || !f.email || !f.phone.trim()) throw new Error('Please fill in your name, email and mobile number.');
+    if (iiscOnly && !/@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(f.email)) throw new Error('Please use your IISc email (ending in iisc.ac.in).');
+    const wantCode = codeNeeded && (firstLogin || f.email !== (me.email || ''));
+    if (wantCode && box.hidden) { await sendCode(form, f.email); return false; }
+    const r = await api('/api/me/profile', { method: 'POST', body: { name: f.name, email: f.email, phone: f.phone, code: wantCode ? f.code : undefined } });
     me = r.user;
     drawWho();
-  };
+    if (r.logged_out_others) toast('Saved. Your other devices are logged out.');
+    return true;
+  }
+  async function sendCode(form, mail) {
+    const box = form.querySelector('[data-code-box]'), btn = form.querySelector('button[type="submit"]');
+    const r = await api('/api/me/code', { method: 'POST', body: { email: mail } });
+    box.hidden = false; box.dataset.email = mail;
+    box.querySelector('[data-code-note]').innerHTML = `We emailed a 6-digit code to <b>${esc(r.sent_to)}</b>. It works for 10 minutes.`
+      + (me.email && mail !== me.email ? ' Changing your email logs you out on all your other devices and turns off phone notifications there.' : '');
+    btn.textContent = btn.dataset.done || 'Confirm';
+    box.querySelector('input[name="code"]').value = '';
+    box.querySelector('input[name="code"]').focus();
+  }
+  // Typing a different email after a code was sent: a new code is needed for it.
+  function watchDetails(form) {
+    const box = form.querySelector('[data-code-box]'), btn = form.querySelector('button[type="submit"]');
+    btn.dataset.start = btn.textContent;
+    form.addEventListener('input', (e) => {
+      if (e.target.name === 'email' && !box.hidden && e.target.value.trim().toLowerCase() !== box.dataset.email) { box.hidden = true; btn.textContent = btn.dataset.start; }
+    });
+    form.addEventListener('click', (e) => {
+      const again = e.target.closest('[data-act="code-resend"]');
+      if (again) run(again, async () => { await sendCode(form, fields(form).email.trim().toLowerCase()); toast('New code sent'); });
+    });
+  }
   function confirmScreen() {
     const first = !me.name;
     $('tabs').innerHTML = '';
     panel.innerHTML = `<form class="card stack-gap confirm-card" data-form="confirm" novalidate>
         <h2 style="margin:0">${first ? 'Welcome! Add your details' : 'Confirm your details'}</h2>
-        <p class="hint" style="margin:0">${first ? 'Before you start, tell us who you are. You only do this once; after that you just check these on each new login.'
-          : 'You logged in on a new browser or after logging out. Check your details, change anything that is out of date, then confirm.'}
+        <p class="hint" style="margin:0">${first ? 'Before you start, tell us who you are.' : 'You logged in on a new browser or after logging out. Check your details, change anything that is out of date, then confirm.'}
+          ${codeNeeded ? ' We will email a 6-digit code to your IISc email to finish logging in.' : ''}
           ${me.role === 'captain' ? " Your name, mobile number and email are shown on the public Teams' Captains page so other teams can reach you." : ''}</p>
         ${detailFields(me)}
-        <button class="btn primary" type="submit">Confirm details</button>
+        <button class="btn primary" type="submit" data-done="Confirm and continue">${codeNeeded ? 'Send code to my email' : 'Confirm details'}</button>
       </form>`;
+    const form = panel.querySelector('form');
+    watchDetails(form);
     panel.onsubmit = (e) => {
       e.preventDefault();
-      run(e.target.querySelector('button'), async () => { await saveDetails(e.target); confirmed = true; toast('Details confirmed'); show(); });
+      run(form.querySelector('button[type="submit"]'), async () => { if (await submitDetails(form, { firstLogin: true })) { confirmed = true; toast('Details confirmed'); show(); } });
     };
     panel.querySelector(first ? 'input[name="name"]' : 'button[type="submit"]').focus();
   }
@@ -281,7 +319,7 @@
           <h3 style="margin:0">Your details</h3>
           ${me.role === 'captain' ? `<p class="hint" style="margin:0">Shown on the public <a href="/captains">Teams' Captains</a> page.</p>` : ''}
           ${detailFields(me)}
-          <button class="btn primary" type="submit">Save details</button>
+          <button class="btn primary" type="submit" data-done="Check code and save">Save details</button>
         </form>
         <form class="card stack-gap" data-form="password" style="max-width:640px;margin-top:16px" novalidate>
           <h3 style="margin:0">Change your password</h3>
@@ -295,10 +333,12 @@
     bind() {
       panel.onclick = (e) => { if (!emailClick(e)) pushClick(e); };
       panel.onchange = (e) => { emailToggle(e); };
+      const df = panel.querySelector('[data-form="details"]');
+      if (df) watchDetails(df);
       panel.onsubmit = (e) => {
         e.preventDefault();
         const form = e.target, btn = form.querySelector('button');
-        if (form.dataset.form === 'details') return run(btn, async () => { await saveDetails(form); toast('Details saved'); });
+        if (form.dataset.form === 'details') return run(btn, async () => { if (await submitDetails(form, { firstLogin: false })) { toast('Details saved'); refresh(); } });
         const f = fields(form);
         if (f.next.length < 4) return toast('The new password must be at least 4 characters.', true);
         if (f.next !== f.again) return toast('The two new passwords do not match.', true);
@@ -758,6 +798,7 @@
         <span class="sub" style="display:block">Username: ${esc(c.username)}</span>
         ${c.ban_reason ? `<span class="sub ban-line">${esc(banLine({ reason: c.ban_reason, until: c.ban_until }))}</span>` : ''}</div>
         <div class="acts">
+          <button class="btn small" data-act="hist" data-id="${c.id}" type="button">History</button>
           <button class="btn small" data-act="pw" data-id="${c.id}" data-name="${esc(c.username)}" type="button">New password</button>
           <button class="btn small" data-act="team" data-id="${c.id}" data-team="${esc(c.team)}" type="button">Rename team</button>
           ${c.ban_reason ? '' : `<button class="btn small" data-act="ban" data-id="${c.id}" data-name="${esc(c.team || c.username)}" type="button">Ban team</button>`}
@@ -796,6 +837,20 @@
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
     const { act, id, name } = btn.dataset;
+    if (act === 'hist') {
+      const box = btn.closest('.item').querySelector('.p-form');
+      if (!box.hidden && box.dataset.kind === 'hist') { box.hidden = true; return; }
+      box.dataset.kind = 'hist'; box.hidden = false; box.innerHTML = '<p class="hint">Loading…</p>';
+      api(`/api/users/${id}/history`).then((r) => {
+        box.innerHTML = `<div class="card"><h3 style="margin:0 0 8px">History of ${esc(r.user.team || r.user.username)}</h3>
+          <p class="hint" style="margin:0 0 8px">Login created ${esc(stamp(r.user.created_at))}. Now: ${esc(r.user.name || 'no name yet')}${r.user.email ? ` · ${esc(r.user.email)}` : ''}${r.user.phone ? ` · ${esc(r.user.phone)}` : ''}</p>
+          ${r.entries.length ? `<ul class="list log">${r.entries.map((h) => `<li class="log-row"><time>${esc(stamp(h.at))}</time>
+            <span><b>${esc(h.who || 'unknown')}</b>${h.role ? ` <span class="role-tag">${esc(ROLE[h.role] || h.role)}</span>` : ''}</span>
+            <span class="what"><b>${esc(h.action)}</b>${h.changes.map((c) => `<br>${esc(c.field)}: ${c.from ? `${esc(c.from)} → ` : ''}${esc(c.to)}`).join('')}</span></li>`).join('')}</ul>`
+            : '<p class="empty-note">No changes recorded yet.</p>'}</div>`;
+      }).catch((x) => { box.innerHTML = `<p class="notice bad">${esc(x.message)}</p>`; });
+      return;
+    }
     if (act === 'pw') {
       const pw = prompt(`New password for ${name} (at least 4 characters):`);
       if (pw === null) return;
@@ -880,8 +935,8 @@
       const { users } = await api('/api/users');
       const list = users.filter((u) => u.role === 'admin');
       const items = list.map((a) => `<li class="item"><div class="main"><b>${esc(a.name || a.username)}</b><span class="sub" style="display:block">Username: ${esc(a.username)}</span><span class="sub" style="display:block">${contact(a)}</span></div>
-        <div class="acts"><button class="btn small" data-act="pw" data-id="${a.id}" data-name="${esc(a.username)}" type="button">New password</button>
-        <button class="btn danger small" data-act="del" data-id="${a.id}" data-name="${esc(a.username)}" type="button">Delete</button></div></li>`).join('');
+        <div class="acts"><button class="btn small" data-act="hist" data-id="${a.id}" type="button">History</button><button class="btn small" data-act="pw" data-id="${a.id}" data-name="${esc(a.username)}" type="button">New password</button>
+        <button class="btn danger small" data-act="del" data-id="${a.id}" data-name="${esc(a.username)}" type="button">Delete</button></div><div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('');
       return `<h2>Admins</h2><p class="hint">Only the CEO can see this. Admins can do everything except manage other admins.</p>
         <form class="card stack-gap" data-form="create" novalidate>
           <h3 style="margin:0">New admin</h3>
@@ -979,7 +1034,7 @@
     try {
       const r = await api('/api/me');
       if (!r.user) return location.replace('/login');
-      me = r.user; myBan = r.ban;
+      me = r.user; myBan = r.ban; codeNeeded = !!r.code_needed; iiscOnly = !!r.iisc_only;
       drawWho();
       if (!r.confirmed) return confirmScreen();
       confirmed = true;
