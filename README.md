@@ -12,6 +12,7 @@ Live site: https://mcg.iisc.workers.dev/
 | `public/styles.css` | Colours, fonts and layout for desktop and mobile |
 | `public/app.js` | Venue details, grounds, slots and prices (at the top), and the page logic |
 | `public/favicon.svg` | The small icon shown in the browser tab |
+| `public/img/banner.jpg` | The ground photo at the top of the page |
 | `wrangler.jsonc` | Tells Cloudflare to publish the `public` folder |
 
 ## Changing the basics
