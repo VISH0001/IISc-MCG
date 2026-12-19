@@ -54,7 +54,8 @@ Live site: https://mcg.iisc.workers.dev/
 ## Players and squads
 
 - Players are registered once (name, department from the admins' list, IISc email, mobile, and the last 5 digits
-  of the SR No., a Gymkhana membership No., or NA). Any captain can then pick them.
+  of the SR No., a Gymkhana membership No., or NA). Any captain can then pick them. The same email, mobile
+  number or SR No. cannot be registered twice.
 - Captains build a squad by searching names and tapping suggestions (name and department). They cannot type
   a name freely: a player who is not found must be registered first.
 - A squad has 11 to 20 players, due before the match starts, and can be changed until a set number of hours
@@ -62,6 +63,8 @@ Live site: https://mcg.iisc.workers.dev/
 - Each player can play a set number of matches per cycle (by default the same as the slots per team). A player who
   has reached it, is in the other team's squad for the same match, or is banned up to the match date shows greyed
   out with the reason. Removing a player from a squad or cancelling a booking frees that match again.
+- A player ban always has an end date. It lifts by itself after that date: captains can pick the player for
+  any match after it. Team bans can have an end date or none.
 
 ## Squad reminders
 

@@ -352,16 +352,22 @@
     },
   };
 
-  // A small form to ban a team or a player, with a reason and an optional end date.
+  // End date of a ban. Required for players: the ban lifts by itself after it.
+  const untilField = (player) => player
+    ? `<label class="f">Banned up to and including (required)<input name="until" type="date" min="${esc(nowIST().date)}" required></label>
+       <p class="hint" style="margin:0">The ban lifts by itself after this date. Captains can pick the player for any match after it.</p>`
+    : `<label class="f">Banned up to and including (leave empty for no end date)<input name="until" type="date" min="${esc(nowIST().date)}"></label>`;
+  // A small form to ban a team or a player, with a reason and an end date.
   const banForm = (target, name) => `<form class="card stack-gap" data-form="ban" data-target='${esc(JSON.stringify(target))}' novalidate>
       <h3 style="margin:0">Ban ${esc(name)}</h3>
       <label class="f">Reason (shown to admins${target.player_id ? ' and captains' : ' and to this captain'})<textarea name="reason" maxlength="300" rows="2" required></textarea></label>
-      <label class="f">Banned until and including (leave empty for no end date)<input name="until" type="date" min="${esc(nowIST().date)}"></label>
+      ${untilField(!!target.player_id)}
       <button class="btn primary" type="submit">Ban</button>
     </form>`;
   function submitBan(form, btn) {
     const f = fields(form);
     if (!f.reason.trim()) return toast('Please give a reason.', true);
+    if (JSON.parse(form.dataset.target).player_id && !f.until) return toast('Please pick the date the ban ends.', true);
     run(btn, async () => { await api('/api/bans', { method: 'POST', body: { ...JSON.parse(form.dataset.target), reason: f.reason, until: f.until || null } }); toast('Banned'); refresh(); });
   }
 
@@ -682,14 +688,14 @@
         <span class="sub" style="display:block">${b.until ? `${b.active ? 'Until' : 'Ended'} ${esc(shortDay(b.until))}` : 'No end date'} · banned${b.banned_by ? ' by ' + esc(b.banned_by) : ''} on ${esc(day(b.created_at))}</span></div>
         <div class="acts"><button class="btn small" data-act="unban" data-id="${b.id}" type="button">${b.active ? 'Lift ban' : 'Delete'}</button></div></li>`;
       const active = list.filter((b) => b.active), past = list.filter((b) => !b.active);
-      return `<h2>Bans</h2><p class="hint">A banned team's captain can still log in but cannot book slots. A banned player cannot be picked for any match on a date up to the end of the ban. Captains see player bans, with the reason and end date, in the players list.</p>
+      return `<h2>Bans</h2><p class="hint">A banned team's captain can still log in but cannot book slots. A banned player cannot be picked for matches up to the ban's end date; the ban lifts by itself after it, and captains can pick them again. Captains see player bans, with the reason and end date, in the players list.</p>
         <div class="chooser">${[['team', 'Ban a team'], ['player', 'Ban a player']].map(([k, l]) => `<button type="button" data-kind="${k}" aria-pressed="${k === banKind}">${l}</button>`).join('')}</div>
         <form class="card stack-gap" data-form="ban-new" novalidate>
           ${banKind === 'team' ? `<label class="f">Team<select name="user_id"><option value="">Choose a team</option>${caps.map((c) => `<option value="${c.id}">${esc(c.team || c.username)} (${esc(c.username)})</option>`).join('')}</select></label>`
             : `<label class="f">Player<input type="search" data-q placeholder="Type the player's name" autocomplete="off"></label><ul class="suggest" data-sugg hidden></ul>
                <input type="hidden" name="player_id"><p class="notice" data-picked hidden style="margin:0"></p>`}
           <label class="f">Reason<textarea name="reason" maxlength="300" rows="2" required></textarea></label>
-          <label class="f">Banned until and including (leave empty for no end date)<input name="until" type="date" min="${esc(nowIST().date)}"></label>
+          ${untilField(banKind === 'player')}
           <button class="btn primary" type="submit">Ban</button>
         </form>
         <h3>In force (${active.length})</h3>
@@ -712,6 +718,7 @@
         const target = banKind === 'team' ? { user_id: Number(f.user_id) } : { player_id: Number(f.player_id) };
         if (!target.user_id && !target.player_id) return toast(banKind === 'team' ? 'Please choose a team.' : 'Please search for the player and tap their name.', true);
         if (!f.reason.trim()) return toast('Please give a reason.', true);
+        if (banKind === 'player' && !f.until) return toast('Please pick the date the ban ends.', true);
         run(e.target.querySelector('button[type="submit"]'), async () => {
           await api('/api/bans', { method: 'POST', body: { ...target, reason: f.reason, until: f.until || null } });
           toast('Banned'); refresh();

@@ -32,7 +32,7 @@
         <div class="radios">${ID_TYPES.map(([v, l]) => `<label><input type="radio" name="id_type" value="${v}"${v === type ? ' checked' : ''}>${esc(l)}</label>`).join('')}</div>
         <label class="f" data-idnum${type === 'na' ? ' hidden' : ''}><span data-idlabel>${type === 'gymkhana' ? 'Gymkhana membership No.' : 'Last 5 digits of the SR No.'}</span>
           <input name="id_number" autocomplete="off" maxlength="20" value="${esc(p.id_number || '')}" ${type === 'sr' ? 'inputmode="numeric"' : ''}></label>
-        <p class="hint" style="margin:0">Only admins can see this number.</p>
+        <p class="hint" style="margin:0">Only admins can see this number. Each SR No. can be registered only once.</p>
       </fieldset>`;
   }
   // Show or hide the number box when the type changes. Call from a change listener.
