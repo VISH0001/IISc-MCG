@@ -854,11 +854,19 @@ async function api(request, env, url, ctx = {}) {
         for (const r of results) (r.booking_id === booking.id ? thisIds : otherIds).add(r.player_id);
       }
     }
-    const where = q ? `WHERE p.name LIKE ? ESCAPE '\\'` : '';
-    const args = q ? [`%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`] : [];
+    // Name search: every word typed must appear somewhere in the name ("gayari", "g", "vishal g" all find Vishal Gayari).
+    // Best matches first: the name starts with the first word, then any part of the name starts with it, then the rest.
+    const like = (t) => t.replace(/[\\%_]/g, (c) => '\\' + c);
+    const terms = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+    const where = terms.length ? 'WHERE ' + terms.map(() => `p.name LIKE ? ESCAPE '\\'`).join(' AND ') : '';
+    const args = terms.map((t) => `%${like(t)}%`);
+    const order = terms.length
+      ? `CASE WHEN p.name LIKE ? ESCAPE '\\' THEN 0 WHEN p.name LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, p.name COLLATE NOCASE`
+      : 'p.name COLLATE NOCASE';
+    if (terms.length) args.push(`${like(terms[0])}%`, `% ${like(terms[0])}%`);
     const [{ results }, counts, bans] = await Promise.all([
       env.DB.prepare(`SELECT p.*, u.username AS added_by FROM players p LEFT JOIN users u ON u.id = p.created_by ${where}
-        ORDER BY p.name COLLATE NOCASE LIMIT ${q ? 25 : 3000}`).bind(...args).all(),
+        ORDER BY ${order} LIMIT ${terms.length ? 60 : 3000}`).bind(...args).all(),
       playedCounts(env, s, booking ? booking.id : 0),
       playerBans(env, booking ? booking.date : now.date),
     ]);
