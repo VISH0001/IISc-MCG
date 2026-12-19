@@ -6,7 +6,7 @@
   const panel = $('panel');
   const q = new URLSearchParams(location.search);
   const date = q.get('date'), start = q.get('start');
-  let data = null, offset = 0;
+  let data = null, offset = 0, openPicker = q.get('squad') === '1';
   const now = () => Date.now() + offset; // the server's clock, so deadlines are right even if the phone's clock is off
 
   const inTime = (ms) => {
@@ -28,12 +28,12 @@
     if (t.booking_id) {
       const captain = data.viewer === 'captain';
       const notes = [];
-      if (t.can_edit_squad) notes.push(captain ? `Add at least ${data.min_squad} players before the match starts. You can keep changing the squad until ${fmtMoment(t.squad_deadline)}.` : 'As an admin you can change this squad at any time.');
+      if (t.can_edit_squad) notes.push(captain ? `Add at least ${data.min_squad} players before the match starts.` : 'As an admin you can change this squad at any time.');
       else notes.push(`Squad changes closed on ${fmtMoment(t.squad_deadline)}.`);
       if (captain && t.mine) notes.push(t.can_cancel ? `You can cancel until ${fmtMoment(t.cancel_deadline)}.` : `Cancellations closed on ${fmtMoment(t.cancel_deadline)}.`);
       tools = `<div class="team-tools">
           ${t.can_edit_squad ? `<button class="btn primary" data-act="edit" data-id="${t.booking_id}" type="button">${n ? 'Edit squad' : 'Add squad'}</button>` : ''}
-          ${t.can_cancel ? `<button class="btn danger" data-act="cancel" data-id="${t.booking_id}" data-team="${esc(t.team)}" type="button">${captain ? 'Cancel our booking' : 'Remove this team'}</button>` : ''}
+          ${t.can_cancel ? `<button class="btn danger" data-act="cancel" data-id="${t.booking_id}" data-team="${esc(t.team)}" type="button">${captain ? 'Cancel slot' : 'Remove this team'}</button>` : ''}
         </div>
         <p class="hint">${esc(notes.join(' '))}</p>
         <div class="card picker-host" data-picker="${t.booking_id}" hidden></div>`;
@@ -68,6 +68,13 @@
       data = await api(`/api/match?date=${encodeURIComponent(date)}&start=${encodeURIComponent(start)}`);
       offset = data.server_ms - Date.now();
       render();
+      // Came from an "Add squad" / "Edit squad" button: open the squad picker straight away (once).
+      if (openPicker) {
+        openPicker = false;
+        const mine = data.teams.find((t) => t && t.mine && t.can_edit_squad);
+        const btn = mine && panel.querySelector(`[data-act="edit"][data-id="${mine.booking_id}"]`);
+        if (btn) { btn.click(); btn.closest('.team-card').scrollIntoView({ block: 'start' }); }
+      }
     } catch (e) {
       $('title').textContent = 'Match not found';
       panel.innerHTML = `<p class="notice bad">${esc(e.message)} <a href="/">Back to the schedule</a>.</p>`;
@@ -97,10 +104,10 @@
     }
     if (b.dataset.act === 'cancel') {
       const captain = data.viewer === 'captain';
-      if (!confirm(captain ? 'Cancel your booking for this match? Your place goes back to other teams and your squad is deleted, so your players can be picked for other matches.' : `Remove ${b.dataset.team} from this match? Their squad is deleted too.`)) return;
+      if (!confirm(captain ? 'Cancel this slot? Your place goes back to other teams and your squad is deleted, so your players can be picked for other matches.' : `Remove ${b.dataset.team} from this match? Their squad is deleted too.`)) return;
       b.disabled = true;
       api(`/api/bookings/${b.dataset.id}`, { method: 'DELETE' })
-        .then(() => { toast(captain ? 'Booking cancelled' : 'Team removed'); load(); })
+        .then(() => { toast(captain ? 'Slot cancelled' : 'Team removed'); load(); })
         .catch((x) => { toast(x.message, true); b.disabled = false; });
     }
   });

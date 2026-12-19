@@ -15,12 +15,26 @@
   const isOver = (date, start) => { const n = nowIST(); return date < n.date || (date === n.date && start <= n.hm); };
   const matchUrl = (date, start) => `/match?date=${encodeURIComponent(date)}&start=${encodeURIComponent(start)}`;
   const dayTime = (date, start, end) => `${fmtDay(date, { weekday: 'short', day: 'numeric', month: 'short' })}, ${range(start, end)}`;
+  // Buttons for one of the captain's own bookings: Add / Edit / View squad, and Cancel slot while that is allowed.
+  const squadLink = (b, now) => now < b.squad_deadline
+    ? `<a class="btn primary small" href="${esc(matchUrl(b.date, b.start))}&squad=1">${b.squad ? 'Edit squad' : 'Add squad'}</a>`
+    : `<a class="btn small" href="${esc(matchUrl(b.date, b.start))}">View squad</a>`;
+  const cancelBtn = (b, now) => now < b.cancel_deadline && now < b.squad_due
+    ? `<button class="btn danger small" data-act="cancel" data-id="${b.id}" type="button">Cancel slot</button>` : '';
+  const cancelClick = (e) => {
+    const btn = e.target.closest('[data-act="cancel"]');
+    if (!btn) return false;
+    if (confirm('Cancel this slot? Your place goes back to other teams and your squad is deleted.')) {
+      run(btn, async () => { await api(`/api/bookings/${btn.dataset.id}`, { method: 'DELETE' }); toast('Slot cancelled'); refresh(); });
+    }
+    return true;
+  };
 
   // Reminder for captains: matches that still need a squad.
   function squadBanner(list, min, serverMs) {
     const now = serverMs || Date.now();
     return list.filter((b) => b.squad < min && now < b.squad_due).map((b) =>
-      `<p class="notice wait">Squad needed for ${esc(dayTime(b.date, b.start, b.end))}${b.opponent ? ` vs ${esc(b.opponent)}` : ''}: add at least ${min} players before the match starts. <a href="${esc(matchUrl(b.date, b.start))}">Add squad →</a></p>`).join('');
+      `<p class="notice wait">Squad needed for ${esc(dayTime(b.date, b.start, b.end))}${b.opponent ? ` vs ${esc(b.opponent)}` : ''}: add at least ${min} players before the match starts. <a href="${esc(matchUrl(b.date, b.start))}&squad=1">Add squad →</a></p>`).join('');
   }
 
   // ---------- reminders on this device (browser notifications) ----------
@@ -125,10 +139,10 @@
       const groups = days.map((d) => `<section class="daygroup"><h3>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h3><ul class="list">${
         d.slots.map((sl) => {
           const over = isOver(d.date, sl.start), n = sl.bookings.length;
-          const mineB = sl.bookings.some((x) => x.captain_id === me.id);
+          const myB = sl.bookings.some((x) => x.captain_id === me.id) && mine.bookings.find((x) => x.date === d.date && x.start === sl.start);
           let right, cls = '';
-          const link = n ? `<a class="btn small" href="${esc(matchUrl(d.date, sl.start))}">${mineB ? 'Squad & match' : 'Details'}</a>` : '';
-          if (mineB) { cls = 'mine'; right = `<span class="badge ok">Your booking</span>${link}`; }
+          const link = n ? `<a class="btn small" href="${esc(matchUrl(d.date, sl.start))}">View squad</a>` : '';
+          if (myB) { cls = 'mine'; right = squadLink(myB, mine.server_ms) + cancelBtn(myB, mine.server_ms); }
           else if (over) { cls = 'over'; right = `<span class="sub">Over</span>${link}`; }
           else if (n >= per) { cls = 'booked'; right = `<span class="sub">Full</span>${link}`; }
           else {
@@ -152,6 +166,7 @@
         tick(); timer = setInterval(tick, 1000);
       }
       panel.onclick = (e) => {
+        if (cancelClick(e)) return;
         const btn = e.target.closest('[data-act="book"]');
         if (!btn) return;
         btn.textContent = 'Booking…';
@@ -176,13 +191,11 @@
         const squadLine = b.squad >= min ? `<span class="badge ok">Squad ready: ${b.squad} players</span>`
           : now < b.squad_due ? `<span class="sub">Squad: ${b.squad ? b.squad + ' players, ' : ''}needs ${min}+ before the match starts</span>`
           : '<span class="badge">Squad missing</span>';
-        const cancel = started ? '<span class="sub">Started</span>'
-          : now < b.cancel_deadline ? `<button class="btn danger small" data-act="cancel" data-id="${b.id}">Cancel</button>`
-          : '<span class="sub">Cancellation closed</span>';
+        const cancel = cancelBtn(b, now);
         return `<li class="item mine"><div class="main"><b>${esc(fmtDay(b.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</b>
           <span class="sub">${esc(range(b.start, b.end))}${b.label ? ' · ' + esc(b.label) : ''}</span>
           <span class="match">${esc(b.team)} vs ${esc(b.opponent || 'Open (waiting for an opponent)')}</span>${squadLine}</div>
-          <div class="acts"><a class="btn primary small" href="${esc(matchUrl(b.date, b.start))}">Squad & match</a>${cancel}</div></li>`;
+          <div class="acts">${squadLink(b, now)}${cancel}</div></li>`;
       }).join('');
       const card = await reminderCard().catch(() => '');
       return `<h2>My bookings</h2><p class="hint">Your team's upcoming matches. Add your squad (at least ${min} players) before each match starts.</p>
@@ -192,9 +205,7 @@
     bind() {
       panel.onclick = (e) => {
         if (pushClick(e)) return;
-        const btn = e.target.closest('[data-act="cancel"]');
-        if (!btn || !confirm('Cancel this booking? Your place goes back to other teams and your squad is deleted.')) return;
-        run(btn, async () => { await api(`/api/bookings/${btn.dataset.id}`, { method: 'DELETE' }); toast('Booking cancelled'); refresh(); });
+        cancelClick(e);
       };
     },
   };

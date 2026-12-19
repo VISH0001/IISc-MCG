@@ -45,8 +45,8 @@ const VENUE = {
       return `<li class="slot ${kind}${link ? ' has-match' : ''}">
         <span class="tm">${esc(t12(s.start))} – ${esc(t12(s.end))}</span>
         <span class="lb">${esc(s.label)}</span>
-        <span class="st">${esc(text)}</span>${link ? `<span class="more">Match details and squads →</span>
-        <a class="cover" href="${esc(link)}" aria-label="Match details: ${esc(text)}, ${esc(t12(s.start))}"></a>` : ''}</li>`;
+        <span class="st">${esc(text)}</span>${link ? `<span class="more">View squad →</span>
+        <a class="cover" href="${esc(link)}" aria-label="View squad: ${esc(text)}, ${esc(t12(s.start))}"></a>` : ''}</li>`;
     }).join('') || '<li class="empty">No slots on this day.</li>';
     $('summary').textContent = !day.slots.length ? '' : state.date < td
       ? `${booked} of ${day.slots.length} slots were booked`
