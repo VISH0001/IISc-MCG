@@ -53,6 +53,9 @@ const MCG = (() => {
     return api('/api/me').then((r) => {
       if (!r.user) return null;
       const login = menu.querySelector('[data-login]'), list = TABS[r.user.role] || [];
+      // Rules and Guidelines: in the menu for captains only.
+      const caps = menu.querySelector('a[href="/captains"]');
+      if (r.user.role === 'captain' && caps && !menu.querySelector('a[href="/rules"]')) caps.insertAdjacentHTML('afterend', '<a href="/rules">Rules and Guidelines</a>');
       if (!login) return r.user;
       login.insertAdjacentHTML('beforebegin', `<div class="menu-sep" role="separator"></div><p class="menu-who">${esc(r.user.role === 'captain' && r.user.team ? r.user.team : r.user.name || r.user.username)}</p>`
         + list.map(([k, label]) => `<a href="/dashboard#${k}">${esc(label)}</a>`).join('')

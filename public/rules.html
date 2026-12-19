@@ -34,7 +34,7 @@
       </div>
     </div>
   </header>
-  <main class="wrap panel rules">
+  <main class="wrap panel rules" id="rules" hidden>
     <p class="rules-intro">We have started this booking system so that everyone gets a fair and equal chance to play. Please read these rules carefully.</p>
 
     <h2>Teams and players</h2>
@@ -83,8 +83,8 @@
       </li>
       <li><b>Penalties for captains.</b>
         <ul>
-          <li><b>Reported within 24 hours after the match:</b> the captain is banned from now until two weeks after the current booking cycle ends.</li>
-          <li><b>Not reported within 24 hours after the match:</b> the captain is banned from now until four weeks after the current booking cycle ends.</li>
+          <li><b>Reported within 24 hours after the match:</b> the captain is banned from playing from the end of the match until two weeks after the current booking cycle ends.</li>
+          <li><b>Not reported within 24 hours after the match:</b> the captain is banned from playing from the end of the match until four weeks after the current booking cycle ends.</li>
         </ul>
       </li>
       <li><b>Penalty for players.</b> A player who plays more matches than allowed, by giving wrong details or using a loophole, is banned for two weeks.</li>
@@ -113,7 +113,11 @@
           : `In each booking cycle, a player can play at most ${m}.`;
       }
     }).catch(() => {});
-    MCG.initMenu();
+    // Only for captains (and admins checking what captains see). Anyone else is sent to log in.
+    MCG.initMenu().then((user) => {
+      if (!user) { location.replace('/login'); return; }
+      document.getElementById('rules').hidden = false;
+    });
   }
   </script>
 </body>
