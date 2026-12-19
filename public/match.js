@@ -22,7 +22,7 @@
         <p class="hint">Waiting for an opponent. Team captains can <a href="/dashboard#book">book this slot</a>.</p></section>`;
     }
     const n = t.players.length, ok = n >= data.min_squad;
-    const list = n ? `<ol class="squad">${t.players.map((p) => `<li>${esc(p)}</li>`).join('')}</ol>`
+    const list = n ? `<ol class="squad">${t.players.map((p) => `<li>${esc(p.name)} <span class="sub">${esc(p.department)}</span></li>`).join('')}</ol>`
       : `<p class="empty-note">Squad not added yet.${now() < t.squad_due ? ' Due before the match starts.' : ''}</p>`;
     let tools = '';
     if (t.booking_id) {
@@ -36,17 +36,12 @@
           ${t.can_cancel ? `<button class="btn danger" data-act="cancel" data-id="${t.booking_id}" data-team="${esc(t.team)}" type="button">${captain ? 'Cancel our booking' : 'Remove this team'}</button>` : ''}
         </div>
         <p class="hint">${esc(notes.join(' '))}</p>
-        <form class="stack-gap" data-form="squad" data-id="${t.booking_id}" hidden novalidate>
-          <label class="f">Players, one name per line (at least ${data.min_squad}, at most ${data.max_squad})
-            <textarea name="players" rows="14" spellcheck="false">${esc(t.players.join('\n'))}</textarea></label>
-          <p class="hint" data-count style="margin:0"></p>
-          <div class="team-tools"><button class="btn primary" type="submit">Save squad</button><button class="btn" type="button" data-act="close">Close</button></div>
-        </form>`;
+        <div class="card picker-host" data-picker="${t.booking_id}" hidden></div>`;
     }
     return `<section class="card team-card${t.mine ? ' mine' : ''}">
       <p class="kicker-dark">Team ${i + 1}${t.mine ? ' · Your team' : ''}</p>
       <h2>${esc(t.team)}</h2>
-      ${t.captain ? `<p class="hint" style="margin:2px 0 0">Captain: ${esc(t.captain)}${t.phone ? ' · ' + esc(t.phone) : ''}</p>` : ''}
+      ${t.captain_name || t.captain ? `<p class="hint" style="margin:2px 0 0">Captain: ${esc(t.captain_name || t.captain)}${t.phone ? ` · <a href="tel:${esc(t.phone)}">${esc(t.phone)}</a>` : ''}</p>` : ''}
       <p class="squad-state ${ok ? 'ok' : 'due'}">${n ? `${n} players${ok ? '' : ` (needs at least ${data.min_squad})`}` : 'No squad yet'}</p>
       ${list}${tools}</section>`;
   }
@@ -60,12 +55,7 @@
     const started = now() >= data.start_ms;
     panel.innerHTML = `<p class="status ${started ? '' : 'open'}">${started ? 'This match has started.' : `Starts in ${esc(inTime(data.start_ms))}.`}</p>
       <div class="teams">${teamCard(data.teams[0], 0)}<div class="vs" aria-hidden="true">vs</div>${teamCard(data.teams[1], 1)}</div>
-      <p class="hint" style="margin-top:20px">Rules: each squad needs at least ${data.min_squad} players before the match starts, and can be changed until ${data.squad_hours} hours after the match. Captains can cancel up to ${data.cancel_hours} hours before the match.</p>`;
-  }
-
-  function count(form) {
-    const n = form.players.value.split('\n').map((x) => x.trim()).filter(Boolean).length;
-    form.querySelector('[data-count]').textContent = n < data.min_squad ? `${n} players. Add ${data.min_squad - n} more.` : `${n} players.${n > data.max_squad ? ` That is ${n - data.max_squad} too many.` : ' Ready to save.'}`;
+      <p class="hint" style="margin-top:20px">Rules: each squad needs at least ${data.min_squad} registered players before the match starts, and can be changed until ${data.squad_hours} hours after the match. Each player can play ${data.player_limit} ${data.player_limit === 1 ? 'match' : 'matches'} per booking cycle. Captains can cancel up to ${data.cancel_hours} hours before the match.</p>`;
   }
 
   async function load() {
@@ -85,30 +75,25 @@
   }
 
   panel.addEventListener('click', (e) => {
+    if (e.target.closest('[data-picker]')) return; // the squad picker handles its own buttons
     const b = e.target.closest('[data-act]');
     if (!b) return;
-    const card = b.closest('.team-card'), form = card && card.querySelector('form[data-form="squad"]');
-    if (b.dataset.act === 'edit') { form.hidden = false; count(form); form.players.focus(); return; }
-    if (b.dataset.act === 'close') { form.hidden = true; return; }
+    if (b.dataset.act === 'edit') {
+      const team = data.teams.find((t) => String(t.booking_id) === b.dataset.id);
+      const host = panel.querySelector(`[data-picker="${b.dataset.id}"]`);
+      b.hidden = true;
+      MCG.squadPicker(host, { bookingId: team.booking_id, players: team.players, min: data.min_squad, max: data.max_squad, limit: data.player_limit,
+        onSaved: load, onClose: () => { b.hidden = false; } });
+      return;
+    }
     if (b.dataset.act === 'cancel') {
       const captain = data.viewer === 'captain';
-      if (!confirm(captain ? 'Cancel your booking for this match? Your place goes back to other teams and your squad is deleted.' : `Remove ${b.dataset.team} from this match? Their squad is deleted too.`)) return;
+      if (!confirm(captain ? 'Cancel your booking for this match? Your place goes back to other teams and your squad is deleted, so your players can be picked for other matches.' : `Remove ${b.dataset.team} from this match? Their squad is deleted too.`)) return;
       b.disabled = true;
       api(`/api/bookings/${b.dataset.id}`, { method: 'DELETE' })
         .then(() => { toast(captain ? 'Booking cancelled' : 'Team removed'); load(); })
         .catch((x) => { toast(x.message, true); b.disabled = false; });
     }
-  });
-  panel.addEventListener('input', (e) => { if (e.target.name === 'players') count(e.target.form); });
-  panel.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const form = e.target, btn = form.querySelector('button[type="submit"]');
-    const players = form.players.value.split('\n').map((x) => x.trim()).filter(Boolean);
-    if (players.length < data.min_squad) return toast(`Please add at least ${data.min_squad} players.`, true);
-    btn.disabled = true;
-    api(`/api/bookings/${form.dataset.id}/squad`, { method: 'PUT', body: { players } })
-      .then(() => { toast('Squad saved'); load(); })
-      .catch((x) => { toast(x.message, true); btn.disabled = false; });
   });
 
   api('/api/me').then((r) => { if (r.user) $('dashLink').hidden = false; }).catch(() => {});

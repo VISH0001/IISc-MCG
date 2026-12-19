@@ -30,8 +30,22 @@ const MCG = (() => {
     try { res = await fetch(path, init); } catch { throw Object.assign(new Error('No connection. Check your internet and try again.'), { status: 0 }); }
     let data = {};
     try { data = await res.json(); } catch { /* not JSON */ }
+    // Logged in, but name, email and mobile are not confirmed for this login yet: the dashboard asks for them.
+    if (res.status === 428 && location.pathname !== '/dashboard') { location.href = '/dashboard'; await new Promise(() => {}); }
     if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Please try again.'), { status: res.status });
     return data;
+  }
+
+  // The header menu on the public pages: closes when you tap elsewhere, and shows Dashboard when logged in.
+  function initMenu() {
+    const menu = document.querySelector('details.menu');
+    if (!menu) return;
+    document.addEventListener('click', (e) => { if (menu.open && !menu.contains(e.target)) menu.open = false; });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary').focus(); } });
+    api('/api/me').then((r) => {
+      if (!r.user) return;
+      for (const a of document.querySelectorAll('[data-login]')) { a.textContent = 'Dashboard'; a.href = '/dashboard'; }
+    }).catch(() => {});
   }
 
   // One-line message at the bottom of the screen.
@@ -46,8 +60,10 @@ const MCG = (() => {
   // Booking window in plain words.
   function bookingLine(b) {
     if (!b) return '';
-    if (b.state === 'open') return `Booking is open${b.until ? ` for dates up to ${fmtDay(b.until, { weekday: 'short', day: 'numeric', month: 'short' })}` : ''}.`;
-    if (b.state === 'scheduled') return `Booking opens on ${fmtMoment(b.open_at)}.`;
+    const d = (x) => fmtDay(x, { weekday: 'short', day: 'numeric', month: 'short' });
+    const cycle = b.cycle_start && b.until ? ` for ${d(b.cycle_start)} to ${d(b.until)}` : b.until ? ` for dates up to ${d(b.until)}` : '';
+    if (b.state === 'open') return `Booking is open${cycle}.`;
+    if (b.state === 'scheduled') return `Booking opens on ${fmtMoment(b.open_at)}${cycle}.`;
     if (b.state === 'ended') return 'The booking period has ended.';
     return 'Booking is closed right now.';
   }
@@ -58,5 +74,5 @@ const MCG = (() => {
     return t.length === 0 ? 'Open' : t.length === 1 ? `${t[0]} vs Open` : `${t[0]} vs ${t[1]}`;
   };
 
-  return { matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine };
+  return { initMenu, matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine };
 })();

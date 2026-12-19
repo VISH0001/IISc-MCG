@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Teams' Captains · IISc Main Cricket Ground</title>
+  <meta name="description" content="Team captains and how to reach them, IISc Main Cricket Ground.">
+  <meta name="theme-color" content="#0d4a2a">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="IISc MCG">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="match-hd page-hd">
+    <div class="wrap">
+      <details class="menu">
+        <summary class="glass login-btn">Menu</summary>
+        <nav class="menu-list" aria-label="Site">
+          <a href="/">Slot schedule</a>
+          <a href="/captains" aria-current="page">Teams' Captains</a>
+          <a href="/login" data-login>Log in</a>
+        </nav>
+      </details>
+      <div class="glass match-card">
+        <p class="kicker">IISc Main Cricket Ground</p>
+        <h1>Teams' Captains</h1>
+        <p class="match-time" id="count"></p>
+      </div>
+    </div>
+  </header>
+  <main class="wrap panel">
+    <label class="f search-f">Search by team or captain
+      <input id="q" type="search" placeholder="Type a team or name" autocomplete="off">
+    </label>
+    <ul class="cap-grid" id="list"><li class="empty-note">Loading…</li></ul>
+  </main>
+  <footer class="ft"><div class="wrap"><strong>IISc Main Cricket Ground</strong><span>Indian Institute of Science, Bengaluru</span></div></footer>
+  <script src="lib.js"></script>
+  <script>
+  {
+    const { esc, api } = MCG;
+    const $ = (id) => document.getElementById(id);
+    let all = [];
+    function draw() {
+      const q = $('q').value.trim().toLowerCase();
+      const list = all.filter((c) => !q || `${c.team} ${c.name}`.toLowerCase().includes(q));
+      $('list').innerHTML = list.map((c) => {
+        const tel = c.phone ? c.phone.replace(/[^\d+]/g, '') : '';
+        return `<li class="card cap">
+          <p class="kicker-dark">Team</p>
+          <h2>${esc(c.team)}</h2>
+          ${c.name ? `<p class="cap-name">${esc(c.name)}</p>
+          <p class="cap-links">${tel ? `<a href="tel:${esc(tel.length === 10 ? '+91' + tel : tel)}">📞 ${esc(c.phone)}</a>` : ''}${c.email ? `<a href="mailto:${esc(c.email)}">✉️ ${esc(c.email)}</a>` : ''}</p>`
+          : '<p class="hint">The captain has not added their details yet.</p>'}
+        </li>`;
+      }).join('') || `<li class="empty-note">${all.length ? 'No team or captain matches your search.' : 'No captains have been added yet.'}</li>`;
+    }
+    $('q').addEventListener('input', draw);
+    api('/api/captains').then((r) => {
+      all = r.captains;
+      $('count').textContent = `${all.length} ${all.length === 1 ? 'team' : 'teams'}`;
+      draw();
+    }).catch((e) => { $('list').innerHTML = `<li class="empty-note">${esc(e.message)}</li>`; });
+    MCG.initMenu();
+  }
+  </script>
+</body>
+</html>

@@ -24,9 +24,21 @@
         <h1 id="venue">IISc Main Cricket Ground</h1>
         <p id="addr" class="addr"></p>
       </div>
-      <a class="glass login-btn" id="loginBtn" href="/login">Log in</a>
+      <details class="menu">
+        <summary class="glass login-btn">Menu</summary>
+        <nav class="menu-list" aria-label="Site">
+          <a href="/" aria-current="page">Slot schedule</a>
+          <a href="/captains">Teams' Captains</a>
+          <a href="/login" data-login>Log in</a>
+        </nav>
+      </details>
       <div class="glass picker">
-        <div class="chips" id="grounds" role="group" aria-label="Choose ground"></div>
+        <div class="strip-nav">
+          <button type="button" class="arrow" id="prev" aria-label="Earlier days">‹</button>
+          <span id="month" aria-live="polite"></span>
+          <button type="button" class="today-btn" id="todayBtn" hidden>Today</button>
+          <button type="button" class="arrow" id="next" aria-label="Later days">›</button>
+        </div>
         <div class="days" id="days" role="group" aria-label="Choose day"></div>
       </div>
     </div>
@@ -51,7 +63,7 @@
     <div class="wrap">
       <strong id="fvenue">IISc Main Cricket Ground</strong>
       <span id="fcontact"></span>
-      <span>Team captains can <a href="/login">log in</a> to book slots.</span>
+      <span><a href="/captains">Teams' Captains</a> · Team captains can <a href="/login">log in</a> to book slots.</span>
     </div>
   </footer>
 

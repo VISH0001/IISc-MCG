@@ -17,17 +17,19 @@ const SCHEMA = [
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
      role TEXT NOT NULL CHECK (role IN ('ceo', 'admin', 'captain')),
-     team TEXT, phone TEXT,
+     team TEXT, phone TEXT, name TEXT, email TEXT,
      pass_salt TEXT NOT NULL, pass_hash TEXT NOT NULL,
      created_at INTEGER NOT NULL, created_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS sessions (
-     token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+     token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS login_failures (fail_key TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS login_failures_by_key ON login_failures (fail_key, at)`,
+  // Weekly slots. valid_from / valid_to keep the history, so changes only affect upcoming dates.
   `CREATE TABLE IF NOT EXISTS slots (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      weekday INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
-     start_time TEXT NOT NULL, end_time TEXT NOT NULL, label TEXT NOT NULL DEFAULT '')`,
+     start_time TEXT NOT NULL, end_time TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+     valid_from TEXT, valid_to TEXT)`,
   `CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, val TEXT)`,
   `CREATE TABLE IF NOT EXISTS bookings (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -44,8 +46,30 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS squads (
      booking_id INTEGER PRIMARY KEY, players TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS bans (
-     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT NOT NULL, reason TEXT NOT NULL,
-     created_by INTEGER, created_at INTEGER NOT NULL)`,
+     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, player_id INTEGER, name TEXT NOT NULL, reason TEXT NOT NULL,
+     until TEXT, created_by INTEGER, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS departments (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS players (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, department TEXT NOT NULL,
+     email TEXT NOT NULL UNIQUE COLLATE NOCASE, phone TEXT NOT NULL UNIQUE,
+     id_type TEXT NOT NULL CHECK (id_type IN ('sr', 'gymkhana', 'na')), id_number TEXT NOT NULL DEFAULT '',
+     created_by INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS players_by_name ON players (name COLLATE NOCASE)`,
+  `CREATE TABLE IF NOT EXISTS squad_players (
+     booking_id INTEGER NOT NULL, player_id INTEGER NOT NULL, pos INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL,
+     PRIMARY KEY (booking_id, player_id))`,
+  `CREATE INDEX IF NOT EXISTS squad_players_by_player ON squad_players (player_id)`,
+  `CREATE TABLE IF NOT EXISTS activity (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, user_id INTEGER, username TEXT, role TEXT,
+     action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '')`,
+];
+
+// Columns added after the first version. Older databases get them on the next visit.
+const NEW_COLUMNS = [
+  ['users', 'name', 'TEXT'], ['users', 'email', 'TEXT'],
+  ['sessions', 'confirmed', 'INTEGER NOT NULL DEFAULT 0'],
+  ['slots', 'valid_from', 'TEXT'], ['slots', 'valid_to', 'TEXT'],
+  ['bans', 'player_id', 'INTEGER'], ['bans', 'until', 'TEXT'],
 ];
 
 // ---------- small helpers ----------
@@ -68,7 +92,7 @@ function json(data, status = 200, headers = {}) {
 
 async function readBody(request) {
   const text = await request.text();
-  if (text.length > 20000) fail(413, 'Request too large.');
+  if (text.length > 50000) fail(413, 'Request too large.');
   if (!text) return {};
   try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : {}; } catch { fail(400, 'Bad request.'); }
 }
@@ -80,12 +104,15 @@ function istNow() {
 }
 const weekdayOf = (date) => new Date(date + 'T00:00:00Z').getUTCDay();
 const addDays = (date, n) => new Date(Date.parse(date + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const nice = (date) => new Date(date + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const t12 = (t) => { let [h, m] = t.split(':').map(Number); const ap = h >= 12 && h < 24 ? 'PM' : 'AM'; h = h % 12 || 12; return h + (m ? ':' + String(m).padStart(2, '0') : '') + ' ' + ap; };
+const when = (date, start) => `${nice(date)} ${t12(start)}`;
 
 // ---------- validation ----------
 const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + 'T00:00:00Z'));
 const isTime = (s) => typeof s === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
 function text(v, max, what, required = true) {
-  const s = typeof v === 'string' ? v.trim() : '';
+  const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
   if (required && !s) fail(400, `Please enter ${what}.`);
   if (s.length > max) fail(400, `${what[0].toUpperCase() + what.slice(1)} is too long (max ${max} characters).`);
   return s;
@@ -97,6 +124,23 @@ function username(v) {
 }
 function password(v) {
   if (typeof v !== 'string' || v.length < 4 || v.length > 128) fail(400, 'Password must be at least 4 characters.');
+  return v;
+}
+function mobile(v, what = 'mobile number') {
+  let d = String(v ?? '').replace(/[\s()-]/g, '');
+  if (d.startsWith('+91')) d = d.slice(3); else if (d.length === 12 && d.startsWith('91')) d = d.slice(2); else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  if (!/^[6-9]\d{9}$/.test(d)) fail(400, `Please enter a valid 10-digit ${what}.`);
+  return d;
+}
+function email(v, iiscOnly = false) {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (s.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) fail(400, 'Please enter a valid email address.');
+  if (iiscOnly && !/@iisc\.ac\.in$/.test(s)) fail(400, 'Please enter an IISc email address (ending in @iisc.ac.in).');
+  return s;
+}
+function optDate(v, what) {
+  if (v === undefined || v === null || v === '') return null;
+  if (!isDate(v)) fail(400, `Please pick a valid ${what}.`);
   return v;
 }
 function slotTimes(body) {
@@ -137,9 +181,10 @@ async function currentUser(env, request) {
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
   const tokenHash = await sha256(token);
   const row = await env.DB.prepare(
-    `SELECT u.id, u.username, u.role, u.team, u.phone, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.username, u.role, u.team, u.phone, u.name, u.email, s.expires_at, s.confirmed FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ? AND s.expires_at > ?`).bind(tokenHash, Date.now()).first();
   if (!row) return null;
+  row.tokenHash = tokenHash;
   // Keep active users logged in: push the expiry forward, at most once a day.
   const full = SESSION_DAYS * 86400000;
   if (row.expires_at - Date.now() < full - 86400000) {
@@ -148,8 +193,16 @@ async function currentUser(env, request) {
   }
   return row;
 }
-const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, team: u.team || '', phone: u.phone || '' });
+const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, team: u.team || '', phone: u.phone || '', name: u.name || '', email: u.email || '' });
 const isStaff = (u) => u && (u.role === 'ceo' || u.role === 'admin');
+
+// ---------- activity log ----------
+async function act(env, me, action, detail = '') {
+  try {
+    await env.DB.prepare('INSERT INTO activity (at, user_id, username, role, action, detail) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(Date.now(), me ? me.id : null, me ? (me.name ? `${me.name} (${me.username})` : me.username) : 'system', me ? me.role : 'system', action, String(detail).slice(0, 1000)).run();
+  } catch (e) { console.error('log failed', e); }
+}
 
 // ---------- reminders sent to the captain's own browser (Web Push) ----------
 const b64u = (bytes) => b64e(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -216,14 +269,15 @@ async function sendPush(env, sub, message) {
     return res.ok;
   } catch (e) { console.error('push failed', e); return false; }
 }
+const SQUAD_SIZE = '(SELECT COUNT(*) FROM squad_players sp WHERE sp.booking_id = b.id)';
 // Runs every 15 minutes: reminds captains whose squad (at least 11 players) is still missing.
 async function sendReminders(env) {
   await ensureDatabase(env);
   const now = istNow();
   const { results } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.team, b.captain_id,
       (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
-    FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id
-    WHERE b.date BETWEEN ? AND ? AND b.captain_id IS NOT NULL AND COALESCE(json_array_length(q.players), 0) < ?
+    FROM bookings b
+    WHERE b.date BETWEEN ? AND ? AND b.captain_id IS NOT NULL AND ${SQUAD_SIZE} < ?
       AND EXISTS (SELECT 1 FROM push_subs p WHERE p.user_id = b.captain_id)
     ORDER BY b.date, b.start_time LIMIT 20`).bind(now.date, addDays(now.date, 2), MIN_SQUAD).all();
   let sent = 0;
@@ -267,9 +321,20 @@ async function upgradeBookings(env) {
     env.DB.prepare('CREATE INDEX IF NOT EXISTS bookings_by_slot ON bookings (date, start_time)'),
   ]);
 }
+async function addMissingColumns(env) {
+  const tables = [...new Set(NEW_COLUMNS.map((c) => c[0]))];
+  const info = await env.DB.batch(tables.map((t) => env.DB.prepare(`PRAGMA table_info(${t})`)));
+  const have = Object.fromEntries(tables.map((t, i) => [t, new Set(info[i].results.map((c) => c.name))]));
+  const add = NEW_COLUMNS.filter(([t, c]) => !have[t].has(c)).map(([t, c, type]) => env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${type}`));
+  if (add.length) await env.DB.batch(add);
+}
 async function ensureDatabase(env) {
   if (!env.DB) fail(500, 'The database is not connected yet. Check the Cloudflare build log.');
-  if (!schemaReady) schemaReady = env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s))).then(() => upgradeBookings(env)).catch((e) => { schemaReady = null; throw e; });
+  if (!schemaReady) {
+    schemaReady = env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)))
+      .then(() => upgradeBookings(env)).then(() => addMissingColumns(env))
+      .catch((e) => { schemaReady = null; throw e; });
+  }
   await schemaReady;
   // First run: create the CEO and the first admin from the INITIAL_PASSWORD secret.
   const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
@@ -285,20 +350,28 @@ async function ensureDatabase(env) {
   return true;
 }
 
+// ---------- booking cycle and rules ----------
 async function getSettings(env) {
   const { results } = await env.DB.prepare('SELECT name, val FROM settings').all();
   const s = Object.fromEntries(results.map((r) => [r.name, r.val]));
   const openAt = s.open_at ? Number(s.open_at) : null;
   const until = s.until || null;
   const perTeam = Math.max(1, Number(s.per_team) || 2);
-  const hours = (v, d) => (v === undefined || v === null || v === '' || isNaN(Number(v)) ? d : Number(v));
+  const num = (v, d) => (v === undefined || v === null || v === '' || isNaN(Number(v)) ? d : Number(v));
+  const playerLimitSet = s.player_limit ? Number(s.player_limit) : null;
   const now = istNow();
   let state = 'closed';
   if (openAt) state = now.ms < openAt ? 'scheduled' : (until && until < now.date ? 'ended' : 'open');
-  return { state, open_at: openAt, until, per_team: perTeam, cancel_hours: hours(s.cancel_hours, 24), squad_hours: hours(s.squad_hours, 48) };
+  return {
+    state, open_at: openAt, cycle_start: s.cycle_start || null, until, per_team: perTeam,
+    player_limit: playerLimitSet || perTeam, player_limit_set: playerLimitSet,
+    cancel_hours: num(s.cancel_hours, 24), squad_hours: num(s.squad_hours, 48),
+  };
 }
+const cycleRange = (s) => ({ from: s.cycle_start || '0000-01-01', to: s.until || '9999-12-31' });
+const inCycle = (date, s) => { const r = cycleRange(s); return date >= r.from && date <= r.to; };
 
-// When a match starts, as a moment in time.
+// When a match starts and ends, as moments in time.
 const matchStart = (date, start) => Date.parse(`${date}T${start}:00Z`) - IST_OFFSET_MS;
 const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)); // "24:00" is 1440
 const matchEnd = (date, start, end) => matchStart(date, start) + Math.max(0, minutes(end) - minutes(start)) * 60000;
@@ -307,33 +380,23 @@ const matchEnd = (date, start, end) => matchStart(date, start) + Math.max(0, min
 const squadDeadline = (b, settings) => matchEnd(b.date, b.start_time, b.end_time) + settings.squad_hours * HOUR;
 const cancelDeadline = (b, settings) => matchStart(b.date, b.start_time) - settings.cancel_hours * HOUR;
 
-function squadList(v) {
-  const raw = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/\r?\n/) : [];
-  const names = raw.map((x) => String(x ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean);
-  if (names.length < MIN_SQUAD) fail(400, `Please add at least ${MIN_SQUAD} players. You have ${names.length}.`);
-  if (names.length > MAX_SQUAD) fail(400, `A squad can have at most ${MAX_SQUAD} players.`);
-  const seen = new Set();
-  for (const n of names) {
-    if (n.length > 40) fail(400, `This name is too long: ${n.slice(0, 40)}…`);
-    if (seen.has(n.toLowerCase())) fail(400, `${n} is listed twice.`);
-    seen.add(n.toLowerCase());
-  }
-  return names;
-}
+// A weekly slot applies to a date if the date falls inside its valid period.
+const slotActiveOn = (s, date) => (!s.valid_from || s.valid_from <= date) && (!s.valid_to || s.valid_to >= date);
+const ACTIVE_ON = '(valid_from IS NULL OR valid_from <= ?) AND (valid_to IS NULL OR valid_to >= ?)';
 
-// Slots for a range of dates: weekly slots plus anything already booked.
+// Slots for a range of dates: weekly slots that applied on each date, plus anything already booked.
 async function schedule(env, from, days) {
   const to = addDays(from, days - 1);
   const [{ results: slots }, { results: books }] = await env.DB.batch([
-    env.DB.prepare('SELECT id, weekday, start_time, end_time, label FROM slots ORDER BY start_time'),
-    env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.label, b.team, b.captain_id, b.seat,
-        COALESCE(json_array_length(q.players), 0) AS squad
-      FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id WHERE b.date BETWEEN ? AND ? ORDER BY b.start_time, b.seat`).bind(from, to),
+    env.DB.prepare('SELECT id, weekday, start_time, end_time, label, valid_from, valid_to FROM slots ORDER BY start_time'),
+    env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.label, b.team, b.captain_id, b.seat, ${SQUAD_SIZE} AS squad
+      FROM bookings b WHERE b.date BETWEEN ? AND ? ORDER BY b.start_time, b.seat`).bind(from, to),
   ]);
   const out = [];
   for (let i = 0; i < days; i++) {
     const date = addDays(from, i), wd = weekdayOf(date);
-    const list = slots.filter((s) => s.weekday === wd).map((s) => ({ slot_id: s.id, start: s.start_time, end: s.end_time, label: s.label, bookings: [] }));
+    const list = slots.filter((s) => s.weekday === wd && slotActiveOn(s, date))
+      .map((s) => ({ slot_id: s.id, start: s.start_time, end: s.end_time, label: s.label, bookings: [] }));
     for (const b of books.filter((b) => b.date === date)) {
       let match = list.find((s) => s.start === b.start_time);
       if (!match) list.push(match = { slot_id: null, start: b.start_time, end: b.end_time, label: b.label, bookings: [] });
@@ -345,6 +408,46 @@ async function schedule(env, from, days) {
   return out;
 }
 
+// ---------- players ----------
+async function departmentNames(env) {
+  const { results } = await env.DB.prepare('SELECT name FROM departments ORDER BY name COLLATE NOCASE').all();
+  return results.map((r) => r.name);
+}
+async function playerFields(env, body) {
+  const depts = await departmentNames(env);
+  const dept = depts.find((d) => d.toLowerCase() === String(body.department ?? '').trim().toLowerCase());
+  if (!dept) fail(400, depts.length ? 'Please choose a department from the list.' : 'No departments have been set up yet. Please ask an admin to add them.');
+  const idType = ['sr', 'gymkhana', 'na'].includes(body.id_type) ? body.id_type : fail(400, 'Please choose SR No., Gymkhana membership No. or NA.');
+  let idNumber = String(body.id_number ?? '').trim();
+  if (idType === 'sr' && !/^\d{5}$/.test(idNumber)) fail(400, 'Please enter the last 5 digits of the SR No.');
+  if (idType === 'gymkhana' && !/^[A-Za-z0-9/-]{1,20}$/.test(idNumber)) fail(400, 'Please enter the Gymkhana membership No.');
+  if (idType === 'na') idNumber = '';
+  return {
+    name: text(body.name, 60, "the player's name"), department: dept, email: email(body.email, true),
+    phone: mobile(body.phone), id_type: idType, id_number: idNumber,
+  };
+}
+// How many matches each player is in during the current cycle (optionally leaving out one booking).
+async function playedCounts(env, s, excludeBooking = 0) {
+  const r = cycleRange(s);
+  const { results } = await env.DB.prepare(`SELECT sp.player_id, COUNT(*) AS n FROM squad_players sp JOIN bookings b ON b.id = sp.booking_id
+    WHERE b.date BETWEEN ? AND ? AND sp.booking_id != ? GROUP BY sp.player_id`).bind(r.from, r.to, excludeBooking).all();
+  return Object.fromEntries(results.map((x) => [x.player_id, x.n]));
+}
+// Player bans that are still in force on a date (no end date, or ending on/after it).
+async function playerBans(env, date) {
+  const { results } = await env.DB.prepare(`SELECT player_id, reason, until FROM bans WHERE player_id IS NOT NULL AND (until IS NULL OR until >= ?)
+    ORDER BY CASE WHEN until IS NULL THEN 1 ELSE 0 END, until`).bind(date).all();
+  const out = {};
+  for (const b of results) out[b.player_id] = { reason: b.reason, until: b.until }; // the longest ban wins
+  return out;
+}
+async function teamBan(env, userId, date) {
+  return env.DB.prepare(`SELECT reason, until FROM bans WHERE user_id = ? AND (until IS NULL OR until >= ?)
+    ORDER BY CASE WHEN until IS NULL THEN 0 ELSE 1 END, until DESC LIMIT 1`).bind(userId, date).first();
+}
+const banText = (b) => `${b.until ? `banned until ${nice(b.until)}` : 'banned'}: ${b.reason}`;
+
 // ---------- the API ----------
 async function api(request, env, url, ctx = {}) {
   const method = request.method;
@@ -355,9 +458,15 @@ async function api(request, env, url, ctx = {}) {
   const ready = await ensureDatabase(env);
   const me = await currentUser(env, request);
   if (me && me.renewCookie) ctx.renewCookie = me.renewCookie;
-  const needUser = () => me || fail(401, 'Please log in.');
+  // Logged in and has confirmed their details for this login.
+  const needUser = () => {
+    if (!me) fail(401, 'Please log in.');
+    if (!me.confirmed) fail(428, 'Please confirm your details first.');
+    return me;
+  };
   const needStaff = () => (isStaff(needUser()) ? me : fail(403, 'Only admins can do this.'));
   const now = istNow();
+  let m;
 
   // --- public schedule ---
   if (path === '/api/schedule' && method === 'GET') {
@@ -369,6 +478,14 @@ async function api(request, env, url, ctx = {}) {
       s.bookings = s.bookings.map((b) => staff || (me && b.captain_id === me.id) ? b : { team: b.team, seat: b.seat, squad: b.squad });
     }
     return json({ today: now.date, now: now.hm, server_ms: Date.now(), teams_per_slot: TEAMS_PER_SLOT, booking: settings, days: list });
+  }
+
+  // --- public list of team captains ---
+  if (path === '/api/captains' && method === 'GET') {
+    const { results } = await env.DB.prepare(`SELECT COALESCE(NULLIF(team, ''), username) AS team, COALESCE(name, '') AS name,
+        CASE WHEN name IS NULL OR name = '' THEN '' ELSE COALESCE(phone, '') END AS phone, COALESCE(email, '') AS email
+      FROM users WHERE role = 'captain' ORDER BY team COLLATE NOCASE`).all();
+    return json({ captains: results });
   }
 
   // --- login / logout / me ---
@@ -395,11 +512,11 @@ async function api(request, env, url, ctx = {}) {
     }
     const token = hex(crypto.getRandomValues(new Uint8Array(32)));
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').bind(await sha256(token), user.id, Date.now() + SESSION_DAYS * 86400000),
+      env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, confirmed) VALUES (?, ?, ?, 0)').bind(await sha256(token), user.id, Date.now() + SESSION_DAYS * 86400000),
       env.DB.prepare('DELETE FROM login_failures WHERE fail_key = ?').bind(keys[0]),
       env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()),
     ]);
-    return json({ user: publicUser(user) }, 200, { 'set-cookie': cookieHeader(token, SESSION_DAYS * 86400) });
+    return json({ user: publicUser(user), confirmed: false }, 200, { 'set-cookie': cookieHeader(token, SESSION_DAYS * 86400) });
   }
   if (path === '/api/logout' && method === 'POST') {
     const token = getCookie(request, COOKIE);
@@ -408,9 +525,23 @@ async function api(request, env, url, ctx = {}) {
   }
   if (path === '/api/me' && method === 'GET') {
     if (!me) return json({ user: null });
-    const ban = me.role === 'captain'
-      ? await env.DB.prepare('SELECT reason, created_at FROM bans WHERE user_id = ? ORDER BY id DESC').bind(me.id).first() : null;
-    return json({ user: publicUser(me), ban });
+    const ban = me.role === 'captain' ? await teamBan(env, me.id, now.date) : null;
+    return json({ user: publicUser(me), confirmed: !!me.confirmed, ban });
+  }
+  // Name, email and mobile: asked on the first login, and shown for confirming on each new login.
+  if (path === '/api/me/profile' && method === 'POST') {
+    if (!me) fail(401, 'Please log in.');
+    const body = await readBody(request);
+    const name = text(body.name, 60, 'your name');
+    if (name.length < 2) fail(400, 'Please enter your full name.');
+    const mail = email(body.email), phone = mobile(body.phone);
+    const changed = name !== (me.name || '') || mail !== (me.email || '') || phone !== (me.phone || '');
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET name = ?, email = ?, phone = ? WHERE id = ?').bind(name, mail, phone, me.id),
+      env.DB.prepare('UPDATE sessions SET confirmed = 1 WHERE token_hash = ?').bind(me.tokenHash),
+    ]);
+    if (changed) await act(env, { ...me, name }, me.name ? 'Updated own details' : 'Added own details', `${name} · ${mail} · ${phone}`);
+    return json({ ok: true, user: publicUser({ ...me, name, email: mail, phone }) });
   }
   if (path === '/api/me/password' && method === 'POST') {
     needUser();
@@ -419,63 +550,80 @@ async function api(request, env, url, ctx = {}) {
     const check = await hashPassword(typeof body.current === 'string' ? body.current : '', row.pass_salt);
     if (!sameString(check.hash, row.pass_hash)) fail(400, 'Your current password is wrong.');
     const { salt, hash } = await hashPassword(password(body.next));
-    const token = getCookie(request, COOKIE);
     await env.DB.batch([
       env.DB.prepare('UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?').bind(salt, hash, me.id),
-      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(me.id, await sha256(token)),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(me.id, me.tokenHash),
     ]);
+    await act(env, me, 'Changed own password');
     return json({ ok: true });
   }
 
-  // --- booking window settings ---
+  // --- booking cycle and rules ---
   if (path === '/api/settings' && method === 'GET') { needUser(); return json(await getSettings(env)); }
   if (path === '/api/settings' && method === 'PUT') {
     needStaff();
     const body = await readBody(request);
-    const current = await getSettings(env);
+    const cur = await getSettings(env);
     const put = (name, val) => env.DB.prepare('INSERT OR REPLACE INTO settings (name, val) VALUES (?, ?)').bind(name, val);
-    const stmts = [];
-    // Start now, schedule, stop, or keep the current state and only change the limits.
+    const stmts = [], notes = [];
+    let action = 'Changed booking rules';
     if (body.mode === 'now' || body.mode === 'later') {
-      if (!isDate(body.until)) fail(400, 'Please pick the last date teams can book.');
-      if (body.until < now.date) fail(400, 'The last bookable date cannot be in the past.');
+      if (!isDate(body.cycle_start)) fail(400, 'Please pick the date the cycle starts.');
+      if (!isDate(body.until)) fail(400, 'Please pick the date the cycle ends.');
+      if (body.until < body.cycle_start) fail(400, 'The cycle must end on or after the day it starts.');
+      if (body.until < now.date) fail(400, 'The cycle end date cannot be in the past.');
       let openAt = Date.now();
       if (body.mode === 'later') {
         if (typeof body.open_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.open_at)) fail(400, 'Please pick the date and time booking opens.');
         openAt = Date.parse(body.open_at + ':00Z') - IST_OFFSET_MS;
         if (!(openAt > Date.now())) fail(400, 'The opening time must be in the future.');
-        if (body.until < body.open_at.slice(0, 10)) fail(400, 'The last bookable date must be on or after the day booking opens.');
       }
-      stmts.push(put('open_at', String(openAt)), put('until', body.until));
+      stmts.push(put('open_at', String(openAt)), put('cycle_start', body.cycle_start), put('until', body.until));
+      action = body.mode === 'now' ? 'Started booking now' : 'Scheduled booking';
+      notes.push(`cycle ${nice(body.cycle_start)} to ${nice(body.until)}`);
+      if (body.mode === 'later') notes.push(`opens ${new Date(openAt + IST_OFFSET_MS).toISOString().slice(0, 16).replace('T', ' ')}`);
     } else if (body.mode === 'closed') {
       stmts.push(put('open_at', ''));
+      action = 'Stopped booking';
     } else if (body.mode === 'keep') {
-      if (body.until !== undefined) {
-        if (!isDate(body.until)) fail(400, 'Please pick the last date teams can book.');
-        if (body.until < now.date) fail(400, 'The last bookable date cannot be in the past.');
-        stmts.push(put('until', body.until));
-      }
+      const cs = body.cycle_start !== undefined ? optDate(body.cycle_start, 'cycle start date') : cur.cycle_start;
+      const ce = body.until !== undefined ? optDate(body.until, 'cycle end date') : cur.until;
+      if (cs && ce && ce < cs) fail(400, 'The cycle must end on or after the day it starts.');
+      if (body.cycle_start !== undefined && cs !== cur.cycle_start) { stmts.push(put('cycle_start', cs || '')); notes.push(`cycle start ${cs ? nice(cs) : 'none'}`); }
+      if (body.until !== undefined && ce !== cur.until) { stmts.push(put('until', ce || '')); notes.push(`cycle end ${ce ? nice(ce) : 'none'}`); }
     } else fail(400, 'Please choose what to do with booking.');
-    for (const [key, label] of [['cancel_hours', 'Cancellation cut-off'], ['squad_hours', 'Squad editing time after the match']]) {
+    for (const [key, label] of [['cancel_hours', 'cancellation cut-off'], ['squad_hours', 'squad changes after the match']]) {
       if (body[key] === undefined) continue;
       const h = Number(body[key]);
-      if (!Number.isInteger(h) || h < 0 || h > 336) fail(400, `${label} must be a whole number of hours from 0 to 336.`);
-      stmts.push(put(key, String(h)));
+      if (!Number.isInteger(h) || h < 0 || h > 336) fail(400, `The ${label} must be a whole number of hours from 0 to 336.`);
+      if (h !== cur[key]) { stmts.push(put(key, String(h))); notes.push(`${label} ${h} h`); }
     }
     if (body.per_team !== undefined) {
       const perTeam = Number(body.per_team);
       if (!Number.isInteger(perTeam) || perTeam < 1 || perTeam > 50) fail(400, 'Slots per team must be a whole number from 1 to 50.');
-      stmts.push(put('per_team', String(perTeam)));
+      if (perTeam !== cur.per_team) { stmts.push(put('per_team', String(perTeam))); notes.push(`slots per team ${perTeam}`); }
     }
-    if (!stmts.length) return json(current);
-    await env.DB.batch(stmts);
+    if (body.player_limit !== undefined) {
+      const raw = body.player_limit;
+      if (raw === null || raw === '') { if (cur.player_limit_set) { stmts.push(put('player_limit', '')); notes.push('player limit same as slots per team'); } }
+      else {
+        const pl = Number(raw);
+        if (!Number.isInteger(pl) || pl < 1 || pl > 50) fail(400, 'The player limit must be a whole number from 1 to 50.');
+        if (pl !== cur.player_limit_set) { stmts.push(put('player_limit', String(pl))); notes.push(`matches per player ${pl}`); }
+      }
+    }
+    if (stmts.length) { await env.DB.batch(stmts); await act(env, me, action, notes.join(', ')); }
     return json(await getSettings(env));
   }
 
-  // --- weekly slots ---
+  // --- weekly slots (changes only affect today and later; past dates keep their slots) ---
+  const yesterday = addDays(now.date, -1);
+  const activeNow = (s) => !s.valid_to || s.valid_to >= now.date;
+  const slotName = (s) => `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][s.weekday]} ${t12(s.start_time)}–${t12(s.end_time)}${s.label ? ` (${s.label})` : ''}`;
   if (path === '/api/slots' && method === 'GET') {
     needStaff();
-    const { results } = await env.DB.prepare('SELECT id, weekday, start_time AS start, end_time AS end, label FROM slots ORDER BY weekday, start_time').all();
+    const { results } = await env.DB.prepare(`SELECT id, weekday, start_time AS start, end_time AS end, label FROM slots
+      WHERE valid_to IS NULL OR valid_to >= ? ORDER BY weekday, start_time`).bind(now.date).all();
     return json({ slots: results });
   }
   if (path === '/api/slots' && method === 'POST') {
@@ -484,10 +632,11 @@ async function api(request, env, url, ctx = {}) {
     const { start, end, label } = slotTimes(body);
     const days = Array.isArray(body.weekdays) ? [...new Set(body.weekdays.map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
     if (!days.length) fail(400, 'Please choose at least one day of the week.');
-    const clash = await env.DB.prepare(`SELECT weekday FROM slots WHERE weekday IN (${days.map(() => '?').join(',')}) AND start_time < ? AND end_time > ? LIMIT 1`)
-      .bind(...days, end, start).first();
+    const clash = await env.DB.prepare(`SELECT weekday FROM slots WHERE weekday IN (${days.map(() => '?').join(',')}) AND (valid_to IS NULL OR valid_to >= ?)
+      AND start_time < ? AND end_time > ? LIMIT 1`).bind(...days, now.date, end, start).first();
     if (clash) fail(409, `This overlaps a slot that already exists on ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][clash.weekday]}.`);
-    await env.DB.batch(days.map((d) => env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label) VALUES (?, ?, ?, ?)').bind(d, start, end, label)));
+    await env.DB.batch(days.map((d) => env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label, valid_from) VALUES (?, ?, ?, ?, ?)').bind(d, start, end, label, now.date)));
+    await act(env, me, 'Added slot', `${days.map((d) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d]).join(', ')} ${t12(start)}–${t12(end)}${label ? ` (${label})` : ''}`);
     return json({ ok: true });
   }
   if (path === '/api/slots/copy' && method === 'POST') {
@@ -496,27 +645,43 @@ async function api(request, env, url, ctx = {}) {
     const from = Number(body.from);
     const to = Array.isArray(body.to) ? [...new Set(body.to.map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6 && d !== from) : [];
     if (!(from >= 0 && from <= 6) || !to.length) fail(400, 'Please choose the days to copy to.');
-    const { results } = await env.DB.prepare('SELECT start_time, end_time, label FROM slots WHERE weekday = ?').bind(from).all();
+    const ph = to.map(() => '?').join(',');
+    const { results } = await env.DB.prepare('SELECT start_time, end_time, label FROM slots WHERE weekday = ? AND (valid_to IS NULL OR valid_to >= ?)').bind(from, now.date).all();
     await env.DB.batch([
-      env.DB.prepare(`DELETE FROM slots WHERE weekday IN (${to.map(() => '?').join(',')})`).bind(...to),
-      ...to.flatMap((d) => results.map((s) => env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label) VALUES (?, ?, ?, ?)').bind(d, s.start_time, s.end_time, s.label))),
+      env.DB.prepare(`UPDATE slots SET valid_to = ? WHERE weekday IN (${ph}) AND (valid_to IS NULL OR valid_to >= ?) AND (valid_from IS NULL OR valid_from < ?)`).bind(yesterday, ...to, now.date, now.date),
+      env.DB.prepare(`DELETE FROM slots WHERE weekday IN (${ph}) AND valid_from >= ?`).bind(...to, now.date),
+      ...to.flatMap((d) => results.map((s) => env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label, valid_from) VALUES (?, ?, ?, ?, ?)').bind(d, s.start_time, s.end_time, s.label, now.date))),
     ]);
+    const names = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    await act(env, me, 'Copied slots', `${names[from]} to ${to.map((d) => names[d]).join(', ')}`);
     return json({ ok: true });
   }
-  let m;
   if ((m = path.match(/^\/api\/slots\/(\d+)$/))) {
     needStaff();
     const id = Number(m[1]);
-    const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(id).first() || fail(404, 'That slot no longer exists.');
+    const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(id).first();
+    if (!slot || !activeNow(slot)) fail(404, 'That slot no longer exists.');
+    const started = !slot.valid_from || slot.valid_from < now.date; // it already applied to past dates
     if (method === 'PUT') {
       const { start, end, label } = slotTimes(await readBody(request));
-      const clash = await env.DB.prepare('SELECT id FROM slots WHERE weekday = ? AND id != ? AND start_time < ? AND end_time > ? LIMIT 1')
-        .bind(slot.weekday, id, end, start).first();
+      const clash = await env.DB.prepare(`SELECT id FROM slots WHERE weekday = ? AND id != ? AND (valid_to IS NULL OR valid_to >= ?) AND start_time < ? AND end_time > ? LIMIT 1`)
+        .bind(slot.weekday, id, now.date, end, start).first();
       if (clash) fail(409, 'This overlaps another slot on the same day.');
-      await env.DB.prepare('UPDATE slots SET start_time = ?, end_time = ?, label = ? WHERE id = ?').bind(start, end, label, id).run();
+      if (started) {
+        await env.DB.batch([
+          env.DB.prepare('UPDATE slots SET valid_to = ? WHERE id = ?').bind(yesterday, id),
+          env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label, valid_from) VALUES (?, ?, ?, ?, ?)').bind(slot.weekday, start, end, label, now.date),
+        ]);
+      } else await env.DB.prepare('UPDATE slots SET start_time = ?, end_time = ?, label = ? WHERE id = ?').bind(start, end, label, id).run();
+      await act(env, me, 'Changed slot', `${slotName(slot)} → ${t12(start)}–${t12(end)}${label ? ` (${label})` : ''}, from ${nice(now.date)}`);
       return json({ ok: true });
     }
-    if (method === 'DELETE') { await env.DB.prepare('DELETE FROM slots WHERE id = ?').bind(id).run(); return json({ ok: true }); }
+    if (method === 'DELETE') {
+      if (started) await env.DB.prepare('UPDATE slots SET valid_to = ? WHERE id = ?').bind(yesterday, id).run();
+      else await env.DB.prepare('DELETE FROM slots WHERE id = ?').bind(id).run();
+      await act(env, me, 'Removed slot', `${slotName(slot)}, from ${nice(now.date)}`);
+      return json({ ok: true });
+    }
   }
 
   // --- bookings ---
@@ -526,19 +691,16 @@ async function api(request, env, url, ctx = {}) {
     const to = isDate(url.searchParams.get('to')) ? url.searchParams.get('to') : addDays(from, 30);
     const q = isStaff(me)
       ? env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.captain_id, b.seat, b.created_at,
-            u.username AS captain, COALESCE(json_array_length(q.players), 0) AS squad
-          FROM bookings b LEFT JOIN users u ON u.id = b.captain_id LEFT JOIN squads q ON q.booking_id = b.id
+            u.username AS captain, ${SQUAD_SIZE} AS squad
+          FROM bookings b LEFT JOIN users u ON u.id = b.captain_id
           WHERE b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(from, to)
-      : env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.seat, b.created_at,
-            COALESCE(json_array_length(q.players), 0) AS squad,
+      : env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.seat, b.created_at, ${SQUAD_SIZE} AS squad,
             (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
-          FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id
-          WHERE b.captain_id = ? AND b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(me.id, from, to);
+          FROM bookings b WHERE b.captain_id = ? AND b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(me.id, from, to);
     const settings = await getSettings(env);
     const list = (await q.all()).results;
     for (const b of list) {
-      const raw = { date: b.date, start_time: b.start, created_at: b.created_at };
-      raw.end_time = b.end;
+      const raw = { date: b.date, start_time: b.start, end_time: b.end };
       b.squad_due = matchStart(b.date, b.start);
       b.squad_deadline = squadDeadline(raw, settings);
       b.cancel_deadline = cancelDeadline(raw, settings);
@@ -550,22 +712,22 @@ async function api(request, env, url, ctx = {}) {
     const body = await readBody(request);
     if (!isDate(body.date)) fail(400, 'Please pick a date.');
     const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(Number(body.slot_id)).first();
-    if (!slot || slot.weekday !== weekdayOf(body.date)) fail(400, 'That slot is not available on this date.');
+    if (!slot || slot.weekday !== weekdayOf(body.date) || !slotActiveOn(slot, body.date)) fail(400, 'That slot is not available on this date.');
     if (body.date < now.date || (body.date === now.date && slot.start_time <= now.hm)) fail(400, 'This slot has already started.');
-    let team, captainId, perTeam = null;
+    let team, captainId, perTeam = null, range = cycleRange({});
     if (isStaff(me)) {
       if (body.captain_id) {
         const cap = await env.DB.prepare(`SELECT id, team, username FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.captain_id)).first() || fail(400, 'That captain no longer exists.');
         team = cap.team || cap.username; captainId = cap.id;
       } else { team = text(body.team, 60, 'a team name'); captainId = null; }
     } else {
-      const ban = await env.DB.prepare('SELECT reason FROM bans WHERE user_id = ?').bind(me.id).first();
-      if (ban) fail(403, `Your team is banned from booking. Reason: ${ban.reason}`);
+      const ban = await teamBan(env, me.id, now.date);
+      if (ban) fail(403, `Your team is ${banText(ban)}`);
       const s = await getSettings(env);
       if (s.state === 'scheduled') fail(403, 'Booking has not opened yet.');
       if (s.state !== 'open') fail(403, 'Booking is closed right now.');
-      if (s.until && body.date > s.until) fail(403, 'Bookings are not open for this date yet.');
-      team = me.team || me.username; captainId = me.id; perTeam = s.per_team;
+      if (!inCycle(body.date, s)) fail(403, 'This date is outside the current booking cycle.');
+      team = me.team || me.username; captainId = me.id; perTeam = s.per_team; range = cycleRange(s);
     }
     // One statement does every check and the insert together. The database runs statements one at a time,
     // so when many teams press Book at once, the first two to arrive get the slot and the rest are told it is full.
@@ -578,22 +740,22 @@ async function api(request, env, url, ctx = {}) {
         WHERE (SELECT COUNT(*) FROM bookings WHERE date = ?1 AND start_time = ?2) < ?9
           AND NOT EXISTS (SELECT 1 FROM bookings WHERE date = ?1 AND start_time = ?2
                           AND ((?6 IS NOT NULL AND captain_id = ?6) OR lower(team) = lower(?5)))
-          AND (?10 IS NULL OR (SELECT COUNT(*) FROM bookings WHERE captain_id = ?6 AND date >= ?11) < ?10)`)
-        .bind(d, st, slot.end_time, slot.label, team, captainId, me.id, Date.now(), TEAMS_PER_SLOT, perTeam, now.date).run();
+          AND (?10 IS NULL OR (SELECT COUNT(*) FROM bookings WHERE captain_id = ?6 AND date BETWEEN ?11 AND ?12) < ?10)`)
+        .bind(d, st, slot.end_time, slot.label, team, captainId, me.id, Date.now(), TEAMS_PER_SLOT, perTeam, range.from, range.to).run();
     } catch (e) {
       if (/UNIQUE/i.test(String(e))) fail(409, 'Sorry, this slot just filled up. Please pick another one.');
       throw e;
     }
     if (!result.meta.changes) {
-      // Work out which check stopped it, to give a clear message.
       const [{ n: taken }, same] = await Promise.all([
         env.DB.prepare('SELECT COUNT(*) AS n FROM bookings WHERE date = ? AND start_time = ?').bind(d, st).first(),
         env.DB.prepare('SELECT 1 AS x FROM bookings WHERE date = ? AND start_time = ? AND ((? IS NOT NULL AND captain_id = ?) OR lower(team) = lower(?))').bind(d, st, captainId, captainId, team).first(),
       ]);
       if (same) fail(409, `${team} is already in this slot.`);
       if (taken >= TEAMS_PER_SLOT) fail(409, 'Sorry, this slot just filled up. Please pick another one.');
-      fail(409, `Your team already has ${perTeam} upcoming ${perTeam === 1 ? 'booking' : 'bookings'}, which is the limit.`);
+      fail(409, `Your team already has ${perTeam} ${perTeam === 1 ? 'booking' : 'bookings'} in this cycle, which is the limit.`);
     }
+    await act(env, me, isStaff(me) ? 'Added team to slot' : 'Booked slot', `${team} · ${when(d, st)}`);
     return json({ ok: true });
   }
   if ((m = path.match(/^\/api\/bookings\/(\d+)$/)) && method === 'DELETE') {
@@ -605,32 +767,165 @@ async function api(request, env, url, ctx = {}) {
       const s = await getSettings(env);
       if (Date.now() >= cancelDeadline(b, s)) fail(403, `Cancellations close ${s.cancel_hours} hour${s.cancel_hours === 1 ? '' : 's'} before the match. Please contact an admin.`);
     }
+    // Removing the booking also removes its squad, so those players' match counts go back down.
     await env.DB.batch([
+      env.DB.prepare('DELETE FROM squad_players WHERE booking_id = ?').bind(b.id),
       env.DB.prepare('DELETE FROM squads WHERE booking_id = ?').bind(b.id),
       env.DB.prepare('DELETE FROM bookings WHERE id = ?').bind(b.id),
     ]);
+    await act(env, me, isStaff(me) ? 'Removed team from slot' : 'Cancelled booking', `${b.team} · ${when(b.date, b.start_time)}`);
     return json({ ok: true });
   }
 
-  // --- squads ---
+  // --- departments (the list captains choose from) ---
+  if (path === '/api/departments' && method === 'GET') {
+    needUser();
+    const { results } = await env.DB.prepare('SELECT id, name FROM departments ORDER BY name COLLATE NOCASE').all();
+    return json({ departments: results });
+  }
+  if (path === '/api/departments' && method === 'POST') {
+    needStaff();
+    const body = await readBody(request);
+    const raw = Array.isArray(body.names) ? body.names : String(body.names ?? '').split(/\r?\n/);
+    const names = [...new Set(raw.map((x) => String(x).replace(/\s+/g, ' ').trim()).filter(Boolean))];
+    if (!names.length) fail(400, 'Please enter at least one department.');
+    if (names.some((n) => n.length > 80)) fail(400, 'Department names can be at most 80 characters.');
+    if (names.length > 200) fail(400, 'Please add at most 200 departments at a time.');
+    const res = await env.DB.batch(names.map((n) => env.DB.prepare('INSERT OR IGNORE INTO departments (name, created_at) VALUES (?, ?)').bind(n, Date.now())));
+    const added = names.filter((_, i) => res[i].meta.changes);
+    if (added.length) await act(env, me, 'Added departments', added.join(', '));
+    return json({ ok: true, added: added.length });
+  }
+  if ((m = path.match(/^\/api\/departments\/(\d+)$/)) && method === 'DELETE') {
+    needStaff();
+    const d = await env.DB.prepare('SELECT name FROM departments WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That department no longer exists.');
+    await env.DB.prepare('DELETE FROM departments WHERE id = ?').bind(Number(m[1])).run();
+    await act(env, me, 'Removed department', d.name);
+    return json({ ok: true });
+  }
+
+  // --- players ---
+  if (path === '/api/players' && method === 'GET') {
+    needUser();
+    const staff = isStaff(me);
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 60);
+    const bookingId = Number(url.searchParams.get('booking')) || 0;
+    const s = await getSettings(env);
+    let booking = null, otherIds = new Set(), thisIds = new Set();
+    if (bookingId) {
+      booking = await env.DB.prepare('SELECT * FROM bookings WHERE id = ?').bind(bookingId).first();
+      if (booking) {
+        const { results } = await env.DB.prepare(`SELECT sp.booking_id, sp.player_id FROM squad_players sp JOIN bookings b ON b.id = sp.booking_id
+          WHERE b.date = ? AND b.start_time = ?`).bind(booking.date, booking.start_time).all();
+        for (const r of results) (r.booking_id === booking.id ? thisIds : otherIds).add(r.player_id);
+      }
+    }
+    const where = q ? `WHERE p.name LIKE ? ESCAPE '\\'` : '';
+    const args = q ? [`%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`] : [];
+    const [{ results }, counts, bans] = await Promise.all([
+      env.DB.prepare(`SELECT p.*, u.username AS added_by FROM players p LEFT JOIN users u ON u.id = p.created_by ${where}
+        ORDER BY p.name COLLATE NOCASE LIMIT ${q ? 25 : 3000}`).bind(...args).all(),
+      playedCounts(env, s, booking ? booking.id : 0),
+      playerBans(env, booking ? booking.date : now.date),
+    ]);
+    const limitApplies = booking ? inCycle(booking.date, s) : true;
+    const players = results.map((p) => {
+      const out = { id: p.id, name: p.name, department: p.department, email: p.email, phone: p.phone, played: counts[p.id] || 0, ban: bans[p.id] || null };
+      if (staff) Object.assign(out, { id_type: p.id_type, id_number: p.id_number, added_by: p.added_by, created_at: p.created_at });
+      if (booking) {
+        let why = '';
+        if (otherIds.has(p.id)) why = 'Playing for the other team in this match';
+        else if (out.ban) why = `Banned${out.ban.until ? ` until ${nice(out.ban.until)}` : ''}: ${out.ban.reason}`;
+        else if (limitApplies && out.played >= s.player_limit) why = `Already in ${out.played} ${out.played === 1 ? 'match' : 'matches'} this cycle (limit ${s.player_limit})`;
+        out.available = !why; out.why = why; out.in_squad = thisIds.has(p.id);
+      }
+      return out;
+    });
+    return json({ players, player_limit: s.player_limit, cycle: { from: s.cycle_start, to: s.until } });
+  }
+  if (path === '/api/players' && method === 'POST') {
+    needUser();
+    const f = await playerFields(env, await readBody(request));
+    let r;
+    try {
+      r = await env.DB.prepare(`INSERT INTO players (name, department, email, phone, id_type, id_number, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(f.name, f.department, f.email, f.phone, f.id_type, f.id_number, me.id, Date.now()).run();
+    } catch (e) {
+      if (/UNIQUE/i.test(String(e))) {
+        const dup = await env.DB.prepare('SELECT name, department FROM players WHERE email = ? OR phone = ?').bind(f.email, f.phone).first();
+        fail(409, dup ? `This player is already registered as ${dup.name} (${dup.department}). Search for them instead.` : 'This player is already registered.');
+      }
+      throw e;
+    }
+    await act(env, me, 'Registered player', `${f.name} · ${f.department}`);
+    return json({ ok: true, player: { id: r.meta.last_row_id, name: f.name, department: f.department } });
+  }
+  if ((m = path.match(/^\/api\/players\/(\d+)$/))) {
+    needStaff();
+    const p = await env.DB.prepare('SELECT * FROM players WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That player no longer exists.');
+    if (method === 'PUT') {
+      const f = await playerFields(env, await readBody(request));
+      try {
+        await env.DB.prepare('UPDATE players SET name = ?, department = ?, email = ?, phone = ?, id_type = ?, id_number = ?, updated_at = ? WHERE id = ?')
+          .bind(f.name, f.department, f.email, f.phone, f.id_type, f.id_number, Date.now(), p.id).run();
+      } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'Another player already has this email or mobile number.'); throw e; }
+      await act(env, me, 'Edited player', f.name === p.name ? f.name : `${p.name} → ${f.name}`);
+      return json({ ok: true });
+    }
+    if (method === 'DELETE') {
+      const used = await env.DB.prepare('SELECT COUNT(*) AS n FROM squad_players WHERE player_id = ?').bind(p.id).first();
+      if (used.n) fail(409, `${p.name} is in ${used.n} ${used.n === 1 ? 'squad' : 'squads'}, so the record is kept. Ban the player instead if needed.`);
+      await env.DB.prepare('DELETE FROM players WHERE id = ?').bind(p.id).run();
+      await act(env, me, 'Deleted player', `${p.name} · ${p.department}`);
+      return json({ ok: true });
+    }
+  }
+
+  // --- squads: chosen from registered players ---
   if ((m = path.match(/^\/api\/bookings\/(\d+)\/squad$/)) && method === 'PUT') {
     needUser();
     const b = await env.DB.prepare('SELECT * FROM bookings WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That booking no longer exists.');
+    const s = await getSettings(env);
     if (!isStaff(me)) {
       if (b.captain_id !== me.id) fail(403, 'You can only change your own squad.');
-      const s = await getSettings(env);
       if (Date.now() >= squadDeadline(b, s)) fail(403, `Squad changes closed ${s.squad_hours} hour${s.squad_hours === 1 ? '' : 's'} after the match. Please contact an admin.`);
     }
-    const players = squadList((await readBody(request)).players);
-    const { results: banned } = await env.DB.prepare('SELECT name, reason FROM bans WHERE user_id IS NULL').all();
-    for (const p of players) {
-      const hit = banned.find((x) => x.name.toLowerCase() === p.toLowerCase());
-      if (hit) fail(400, `${p} is banned and cannot play. Reason: ${hit.reason}`);
+    const body = await readBody(request);
+    const ids = Array.isArray(body.player_ids) ? [...new Set(body.player_ids.map(Number))].filter((x) => Number.isInteger(x) && x > 0) : [];
+    if (ids.length < MIN_SQUAD) fail(400, `Please choose at least ${MIN_SQUAD} players. You have ${ids.length}.`);
+    if (ids.length > MAX_SQUAD) fail(400, `A squad can have at most ${MAX_SQUAD} players.`);
+    const ph = ids.map(() => '?').join(',');
+    const [{ results: found }, counts, bans, { results: other }, { results: before }] = await Promise.all([
+      env.DB.prepare(`SELECT id, name FROM players WHERE id IN (${ph})`).bind(...ids).all(),
+      playedCounts(env, s, b.id),
+      playerBans(env, b.date),
+      env.DB.prepare(`SELECT sp.player_id FROM squad_players sp JOIN bookings o ON o.id = sp.booking_id WHERE o.date = ? AND o.start_time = ? AND o.id != ?`).bind(b.date, b.start_time, b.id).all(),
+      env.DB.prepare('SELECT p.id, p.name FROM squad_players sp JOIN players p ON p.id = sp.player_id WHERE sp.booking_id = ?').bind(b.id).all(),
+    ]);
+    if (found.length !== ids.length) fail(400, 'Some of these players are no longer registered. Please refresh and try again.');
+    const name = Object.fromEntries(found.map((p) => [p.id, p.name]));
+    const otherSet = new Set(other.map((r) => r.player_id));
+    const limitApplies = inCycle(b.date, s);
+    for (const id of ids) {
+      if (bans[id]) fail(400, `${name[id]} is ${banText(bans[id])}`);
+      if (otherSet.has(id)) fail(400, `${name[id]} is already in the other team's squad for this match.`);
+      if (limitApplies && (counts[id] || 0) >= s.player_limit) fail(409, `${name[id]} has already been in ${counts[id]} ${counts[id] === 1 ? 'match' : 'matches'} this cycle, which is the limit (${s.player_limit}).`);
     }
-    await env.DB.prepare(`INSERT INTO squads (booking_id, players, updated_at, updated_by) VALUES (?, ?, ?, ?)
-      ON CONFLICT (booking_id) DO UPDATE SET players = excluded.players, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
-      .bind(b.id, JSON.stringify(players), Date.now(), me.id).run();
-    return json({ ok: true, players });
+    // Replace the squad. Each insert re-checks the player limit, in case another captain added the same player a moment ago.
+    const r = cycleRange(s), at = Date.now();
+    const res = await env.DB.batch([
+      env.DB.prepare('DELETE FROM squad_players WHERE booking_id = ?').bind(b.id),
+      ...ids.map((id, i) => env.DB.prepare(`INSERT INTO squad_players (booking_id, player_id, pos, added_at)
+        SELECT ?1, ?2, ?3, ?4 WHERE ?5 = 0 OR (SELECT COUNT(*) FROM squad_players sp JOIN bookings bb ON bb.id = sp.booking_id
+          WHERE sp.player_id = ?2 AND sp.booking_id != ?1 AND bb.date BETWEEN ?6 AND ?7) < ?8`)
+        .bind(b.id, id, i, at, limitApplies ? 1 : 0, r.from, r.to, s.player_limit)),
+    ]);
+    const missed = ids.filter((_, i) => !res[i + 1].meta.changes).map((id) => name[id]);
+    const was = new Set(before.map((p) => p.id)), now2 = new Set(ids);
+    const added = ids.filter((id) => !was.has(id)).map((id) => name[id]), removed = before.filter((p) => !now2.has(p.id)).map((p) => p.name);
+    await act(env, me, 'Saved squad', `${b.team} · ${when(b.date, b.start_time)} · ${ids.length - missed.length} players${added.length ? ` · added ${added.join(', ')}` : ''}${removed.length ? ` · removed ${removed.join(', ')}` : ''}`);
+    if (missed.length) fail(409, `Saved, but ${missed.join(', ')} just reached the match limit and ${missed.length === 1 ? 'was' : 'were'} left out.`);
+    return json({ ok: true });
   }
 
   // --- one match: both teams, squads and deadlines (anyone can see this) ---
@@ -639,18 +934,21 @@ async function api(request, env, url, ctx = {}) {
     if (!isDate(date) || !isTime(start)) fail(400, 'Match not found.');
     const [s, { results: rows }, slot] = await Promise.all([
       getSettings(env),
-      env.DB.prepare(`SELECT b.*, q.players, q.updated_at AS squad_updated_at, u.phone AS captain_phone, u.username AS captain_username
-        FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id LEFT JOIN users u ON u.id = b.captain_id
+      env.DB.prepare(`SELECT b.*, u.phone AS captain_phone, u.username AS captain_username, u.name AS captain_name
+        FROM bookings b LEFT JOIN users u ON u.id = b.captain_id
         WHERE b.date = ? AND b.start_time = ? ORDER BY b.seat`).bind(date, start).all(),
-      env.DB.prepare('SELECT * FROM slots WHERE weekday = ? AND start_time = ?').bind(weekdayOf(date), start).first(),
+      env.DB.prepare(`SELECT * FROM slots WHERE weekday = ? AND start_time = ? AND ${ACTIVE_ON}`).bind(weekdayOf(date), start, date, date).first(),
     ]);
     if (!rows.length && !slot) fail(404, 'Match not found.');
+    const ids = rows.map((r) => r.id);
+    const players = ids.length ? (await env.DB.prepare(`SELECT sp.booking_id, p.id, p.name, p.department FROM squad_players sp JOIN players p ON p.id = sp.player_id
+      WHERE sp.booking_id IN (${ids.map(() => '?').join(',')}) ORDER BY sp.pos`).bind(...ids).all()).results : [];
     const base = rows[0] || { start_time: slot.start_time, end_time: slot.end_time, label: slot.label };
-    const startMs = matchStart(date, start), staff = isStaff(me);
+    const startMs = matchStart(date, start), staff = isStaff(me) && me.confirmed;
     const teams = rows.map((b) => {
-      const mine = !!me && b.captain_id === me.id;
-      const t = { seat: b.seat, team: b.team, players: b.players ? JSON.parse(b.players) : [], squad_updated_at: b.squad_updated_at || null,
-        squad_due: startMs, squad_deadline: squadDeadline(b, s), mine };
+      const mine = !!me && me.confirmed && b.captain_id === me.id;
+      const t = { seat: b.seat, team: b.team, players: players.filter((p) => p.booking_id === b.id).map((p) => ({ id: p.id, name: p.name, department: p.department })),
+        captain_name: b.captain_name || null, squad_due: startMs, squad_deadline: squadDeadline(b, s), mine };
       if (mine || staff) {
         t.booking_id = b.id;
         t.cancel_deadline = cancelDeadline(b, s);
@@ -661,23 +959,22 @@ async function api(request, env, url, ctx = {}) {
       return t;
     });
     return json({ date, start, end: base.end_time, label: base.label, start_ms: startMs, server_ms: Date.now(),
-      teams_per_slot: TEAMS_PER_SLOT, min_squad: MIN_SQUAD, max_squad: MAX_SQUAD,
-      cancel_hours: s.cancel_hours, squad_hours: s.squad_hours, teams, viewer: me ? me.role : null });
+      teams_per_slot: TEAMS_PER_SLOT, min_squad: MIN_SQUAD, max_squad: MAX_SQUAD, player_limit: s.player_limit,
+      cancel_hours: s.cancel_hours, squad_hours: s.squad_hours, teams, viewer: me && me.confirmed ? me.role : null });
   }
 
-  // --- squads still missing, for reminders (admins) ---
+  // --- squads still missing (admins) ---
   if (path === '/api/squads/pending' && method === 'GET') {
     needStaff();
-    const s = await getSettings(env);
-    const { results } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.label, b.team, b.created_at, b.captain_id,
-        u.username AS captain, COALESCE(json_array_length(q.players), 0) AS squad,
+    const { results } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.label, b.team, b.captain_id,
+        u.username AS captain, u.name AS captain_name, ${SQUAD_SIZE} AS squad,
         (SELECT COUNT(*) FROM push_subs p WHERE p.user_id = b.captain_id) AS devices,
         (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
-      FROM bookings b LEFT JOIN squads q ON q.booking_id = b.id LEFT JOIN users u ON u.id = b.captain_id
-      WHERE b.date >= ? AND COALESCE(json_array_length(q.players), 0) < ? ORDER BY b.date, b.start_time LIMIT 200`).bind(now.date, MIN_SQUAD).all();
+      FROM bookings b LEFT JOIN users u ON u.id = b.captain_id
+      WHERE b.date >= ? AND ${SQUAD_SIZE} < ? ORDER BY b.date, b.start_time LIMIT 200`).bind(now.date, MIN_SQUAD).all();
     const list = results.filter((b) => matchStart(b.date, b.start_time) > Date.now()).map((b) => ({
       id: b.id, date: b.date, start: b.start_time, end: b.end_time, label: b.label, team: b.team, opponent: b.opponent,
-      captain: b.captain, squad: b.squad, squad_due: matchStart(b.date, b.start_time), devices: b.devices || 0 }));
+      captain: b.captain_name || b.captain, squad: b.squad, squad_due: matchStart(b.date, b.start_time), devices: b.devices || 0 }));
     return json({ pending: list, min_squad: MIN_SQUAD, server_ms: Date.now() });
   }
 
@@ -731,9 +1028,10 @@ async function api(request, env, url, ctx = {}) {
     needStaff();
     const roles = me.role === 'ceo' ? ['captain', 'admin'] : ['captain'];
     const { results } = await env.DB.prepare(
-      `SELECT u.id, u.username, u.role, u.team, u.phone, u.created_at,
-         (SELECT reason FROM bans WHERE user_id = u.id ORDER BY id DESC LIMIT 1) AS ban_reason
-       FROM users u WHERE u.role IN (${roles.map(() => '?').join(',')}) ORDER BY u.role, u.username COLLATE NOCASE`).bind(...roles).all();
+      `SELECT u.id, u.username, u.role, u.team, u.phone, u.name, u.email, u.created_at,
+         (SELECT reason FROM bans WHERE user_id = u.id AND (until IS NULL OR until >= ?) ORDER BY id DESC LIMIT 1) AS ban_reason,
+         (SELECT until FROM bans WHERE user_id = u.id AND (until IS NULL OR until >= ?) ORDER BY id DESC LIMIT 1) AS ban_until
+       FROM users u WHERE u.role IN (${roles.map(() => '?').join(',')}) ORDER BY u.role, u.team COLLATE NOCASE, u.username COLLATE NOCASE`).bind(now.date, now.date, ...roles).all();
     return json({ users: results });
   }
   if (path === '/api/users' && method === 'POST') {
@@ -743,30 +1041,36 @@ async function api(request, env, url, ctx = {}) {
     if (role === 'admin' && me.role !== 'ceo') fail(403, 'Only the CEO can create admin accounts.');
     const name = username(body.username), pw = password(body.password);
     const team = role === 'captain' ? text(body.team, 60, 'the team name') : null;
-    const phone = text(body.phone, 20, 'phone number', false) || null;
     const { salt, hash } = await hashPassword(pw);
     try {
-      await env.DB.prepare('INSERT INTO users (username, role, team, phone, pass_salt, pass_hash, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(name, role, team, phone, salt, hash, Date.now(), me.id).run();
+      await env.DB.prepare('INSERT INTO users (username, role, team, pass_salt, pass_hash, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(name, role, team, salt, hash, Date.now(), me.id).run();
     } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'That username is already taken.'); throw e; }
+    await act(env, me, role === 'admin' ? 'Created admin login' : 'Created captain login', role === 'admin' ? name : `${team} (${name})`);
     return json({ ok: true });
   }
   if ((m = path.match(/^\/api\/users\/(\d+)$/))) {
     needStaff();
-    const target = await env.DB.prepare('SELECT id, username, role FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
+    const target = await env.DB.prepare('SELECT id, username, role, team FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
     if (!canManage(target)) fail(403, target.role === 'ceo' ? 'The CEO account can only be changed by the CEO, from Account.' : 'Only the CEO can change admin accounts.');
+    const who = target.team ? `${target.team} (${target.username})` : target.username;
     if (method === 'PUT') {
       const body = await readBody(request);
-      const stmts = [];
+      const stmts = [], notes = [];
       if (body.password !== undefined) {
         const { salt, hash } = await hashPassword(password(body.password));
         stmts.push(env.DB.prepare('UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?').bind(salt, hash, target.id));
         stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id));
+        notes.push('password reset');
       }
-      if (target.role === 'captain' && body.team !== undefined) stmts.push(env.DB.prepare('UPDATE users SET team = ? WHERE id = ?').bind(text(body.team, 60, 'the team name'), target.id));
-      if (body.phone !== undefined) stmts.push(env.DB.prepare('UPDATE users SET phone = ? WHERE id = ?').bind(text(body.phone, 20, 'phone number', false) || null, target.id));
+      if (target.role === 'captain' && body.team !== undefined) {
+        const team = text(body.team, 60, 'the team name');
+        stmts.push(env.DB.prepare('UPDATE users SET team = ? WHERE id = ?').bind(team, target.id));
+        notes.push(`team renamed to ${team}`);
+      }
       if (!stmts.length) fail(400, 'Nothing to change.');
       await env.DB.batch(stmts);
+      await act(env, me, 'Changed login', `${who}: ${notes.join(', ')}`);
       return json({ ok: true });
     }
     if (method === 'DELETE') {
@@ -775,34 +1079,57 @@ async function api(request, env, url, ctx = {}) {
         env.DB.prepare('DELETE FROM push_subs WHERE user_id = ?').bind(target.id),
         env.DB.prepare('DELETE FROM users WHERE id = ?').bind(target.id),
       ]);
+      await act(env, me, 'Deleted login', who);
       return json({ ok: true });
     }
   }
 
-  // --- bans ---
+  // --- bans: teams (captain logins) and registered players, with an optional end date ---
   if (path === '/api/bans' && method === 'GET') {
     needStaff();
     const { results } = await env.DB.prepare(
-      `SELECT b.id, b.user_id, b.name, b.reason, b.created_at, u.username, c.username AS banned_by
-       FROM bans b LEFT JOIN users u ON u.id = b.user_id LEFT JOIN users c ON c.id = b.created_by ORDER BY b.id DESC`).all();
+      `SELECT b.id, b.user_id, b.player_id, b.name, b.reason, b.until, b.created_at, u.username, p.department,
+         COALESCE(c.name, c.username) AS banned_by,
+         CASE WHEN b.until IS NULL OR b.until >= ? THEN 1 ELSE 0 END AS active
+       FROM bans b LEFT JOIN users u ON u.id = b.user_id LEFT JOIN players p ON p.id = b.player_id LEFT JOIN users c ON c.id = b.created_by
+       ORDER BY active DESC, b.id DESC LIMIT 500`).bind(now.date).all();
     return json({ bans: results });
   }
   if (path === '/api/bans' && method === 'POST') {
     needStaff();
     const body = await readBody(request);
     const reason = text(body.reason, 300, 'a reason');
-    let userId = null, name;
+    const until = optDate(body.until, 'end date');
+    if (until && until < now.date) fail(400, 'The ban end date cannot be in the past.');
+    let userId = null, playerId = null, name, kind;
     if (body.user_id) {
       const u = await env.DB.prepare(`SELECT id, username, team FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.user_id)).first() || fail(400, 'That captain no longer exists.');
-      userId = u.id; name = u.team ? `${u.team} (${u.username})` : u.username;
-    } else name = text(body.name, 60, "the player's name");
-    await env.DB.prepare('INSERT INTO bans (user_id, name, reason, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(userId, name, reason, me.id, Date.now()).run();
+      userId = u.id; name = u.team ? `${u.team} (${u.username})` : u.username; kind = 'Banned team';
+    } else if (body.player_id) {
+      const p = await env.DB.prepare('SELECT id, name, department FROM players WHERE id = ?').bind(Number(body.player_id)).first() || fail(400, 'That player no longer exists.');
+      playerId = p.id; name = `${p.name} (${p.department})`; kind = 'Banned player';
+    } else fail(400, 'Please choose a team or a player to ban.');
+    await env.DB.prepare('INSERT INTO bans (user_id, player_id, name, reason, until, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(userId, playerId, name, reason, until, me.id, Date.now()).run();
+    await act(env, me, kind, `${name}${until ? ` until ${nice(until)}` : ' with no end date'} · ${reason}`);
     return json({ ok: true });
   }
   if ((m = path.match(/^\/api\/bans\/(\d+)$/)) && method === 'DELETE') {
     needStaff();
+    const b = await env.DB.prepare('SELECT name FROM bans WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That ban no longer exists.');
     await env.DB.prepare('DELETE FROM bans WHERE id = ?').bind(Number(m[1])).run();
+    await act(env, me, 'Lifted ban', b.name);
     return json({ ok: true });
+  }
+
+  // --- activity log (admins and the CEO) ---
+  if (path === '/api/activity' && method === 'GET') {
+    needStaff();
+    const before = Number(url.searchParams.get('before')) || 9e15;
+    const who = url.searchParams.get('who') || 'all';
+    const filter = who === 'staff' ? `AND role IN ('ceo', 'admin')` : who === 'captains' ? `AND role = 'captain'` : '';
+    const { results } = await env.DB.prepare(`SELECT id, at, username, role, action, detail FROM activity WHERE id < ? ${filter} ORDER BY id DESC LIMIT 100`).bind(before).all();
+    return json({ entries: results, next: results.length === 100 ? results[results.length - 1].id : null });
   }
 
   fail(404, 'Not found.');

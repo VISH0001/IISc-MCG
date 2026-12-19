@@ -51,13 +51,34 @@ button { font: inherit; color: inherit; cursor: pointer; min-height: 44px; borde
 .chips:empty { display: none; }
 .chips button { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.45); color: #fff; padding: 0 18px; font-weight: 600; border-radius: 999px; }
 .chips [aria-pressed="true"] { background: rgba(255,255,255,.92); color: #0d4a2a; }
-.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.days { --gap: 6px; position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 6 * var(--gap)) / 7); gap: var(--gap); overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; }
+.days::-webkit-scrollbar { display: none; }
+.days button { scroll-snap-align: start; }
+.days button.past:not([aria-pressed="true"]) { background: rgba(0,0,0,.18); border-color: rgba(255,255,255,.18); }
+.days button.past:not([aria-pressed="true"]) b, .days button.past:not([aria-pressed="true"]) small { opacity: .8; }
+.days button.is-today:not([aria-pressed="true"]) { border: 2px solid #fff; }
+.strip-nav { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,.4); }
+.strip-nav #month { flex: 1; text-align: center; font-weight: 700; }
+.strip-nav .arrow { width: 40px; min-height: 36px; border-radius: 999px; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.4); color: #fff; font-size: 24px; line-height: 1; padding: 0 0 3px; }
+.strip-nav .arrow:disabled { opacity: .35; cursor: default; }
+.strip-nav .today-btn { min-height: 36px; padding: 0 14px; border-radius: 999px; background: rgba(255,255,255,.9); border: 0; color: #0d4a2a; font-weight: 700; }
+/* Header menu */
+.menu { position: absolute; top: 18px; right: 16px; z-index: 20; }
+.menu > summary { position: relative; inset: auto; list-style: none; cursor: pointer; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu > summary::after { content: ""; width: 8px; height: 8px; margin-left: 10px; border: solid #fff; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+.menu[open] > summary::after { transform: translateY(2px) rotate(-135deg); }
+.menu-list { position: absolute; right: 0; top: calc(100% + 8px); min-width: 220px; display: grid; padding: 6px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 14px 40px rgba(0,0,0,.28); }
+.menu-list a { display: flex; align-items: center; min-height: 46px; padding: 0 14px; border-radius: 10px; color: var(--ink); text-decoration: none; font-weight: 600; text-shadow: none; }
+.menu-list a:hover { background: var(--soft); }
+.menu-list a[aria-current="page"] { color: var(--field); background: var(--soft); }
+@media (prefers-color-scheme: dark) { .menu-list a[aria-current="page"] { color: var(--ok); } }
 .days button { display: grid; justify-items: center; padding: 8px 2px 12px; border-radius: 16px; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.28); color: #fff; position: relative; overflow: hidden; min-height: 68px; text-shadow: 0 1px 6px rgba(0,0,0,.35); transition: background .2s; }
 .days button:hover { background: rgba(255,255,255,.22); }
 .days small { font-size: 13px; opacity: .95; }
 .days b { font: 700 26px/1 "Barlow Condensed", sans-serif; }
 .days i { position: absolute; left: 0; bottom: 0; height: 5px; background: #f0d08f; }
-.days [aria-pressed="true"] { background: rgba(255,255,255,.9); border-color: #fff; color: #0d4a2a; text-shadow: none; }
+.days [aria-pressed="true"], .days [aria-pressed="true"]:hover { background: rgba(255,255,255,.9); border-color: #fff; color: #0d4a2a; text-shadow: none; }
 .days [aria-pressed="true"] i { background: var(--red); }
 
 /* Schedule */
@@ -105,13 +126,18 @@ main.wrap { padding-top: 26px; padding-bottom: 40px; }
      and the dates on a blurred continuation of the photo underneath. */
   .hd { background: url(img/banner.jpg) top center / 100% auto no-repeat, url(img/banner-blur.jpg) bottom center / cover no-repeat var(--field); }
   .hd-in { display: block; min-height: 0; padding-top: calc(730 / 1600 * 100% + 12px); padding-bottom: 14px; }
-  .brand { position: absolute; top: 8px; left: 10px; right: auto; max-width: calc(100% - 104px); padding: 7px 12px 8px; border-radius: 14px; }
+  .brand { position: absolute; top: 8px; left: 10px; right: auto; max-width: calc(100% - 122px); padding: 7px 12px 8px; border-radius: 14px; }
   .login-btn { top: 8px; right: 10px; min-height: 40px; padding: 0 14px; }
+  .menu { top: 8px; right: 10px; }
+  .menu > summary { padding: 0 12px; }
+  .menu > summary::after { margin-left: 8px; }
+  .strip-nav { margin-bottom: 6px; }
+  .strip-nav .arrow { min-height: 34px; }
   .kicker { font-size: 13px; margin: 0; line-height: 1.3; }
   .hd h1 { font-size: 23px; }
   .addr { font-size: 13px; margin-top: 3px; line-height: 1.3; }
   .picker { padding: 6px; border-radius: 20px; }
-  .days { gap: 4px; }
+  .days { --gap: 4px; }
   .days button { border-radius: 14px; min-height: 62px; }
   .days b { font-size: 22px; }
   .days small { font-size: 12px; }
@@ -228,3 +254,70 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 .slot .more { grid-column: 1 / -1; font-size: 14px; font-weight: 700; margin-top: 6px; text-decoration: underline; text-underline-offset: 3px; }
 .slot.has-match:hover { filter: brightness(.97); }
 .item.over-due { border-color: var(--red); }
+
+/* Teams' Captains page */
+.page-hd .wrap { position: relative; align-content: end; min-height: clamp(220px, 22vw, 300px); padding-top: 70px; }
+.search-f { max-width: 420px; margin-bottom: 18px; }
+.cap-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.cap-grid .empty-note { grid-column: 1 / -1; }
+.cap h2 { font-size: 28px; overflow-wrap: anywhere; }
+.cap-name { margin: 8px 0 6px; font-weight: 700; font-size: 18px; }
+.cap-links { display: grid; gap: 4px; margin: 0; }
+.cap-links a { color: inherit; font-weight: 600; overflow-wrap: anywhere; text-underline-offset: 3px; }
+.cap .hint { margin: 8px 0 0; }
+
+/* Player search suggestions */
+.suggest { list-style: none; margin: -6px 0 0; padding: 4px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--card); display: grid; gap: 2px; max-height: 340px; overflow-y: auto; box-shadow: 0 8px 24px rgba(0,0,0,.08); }
+.sugg { width: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; text-align: left; padding: 8px 12px; min-height: 48px; border: 0; border-radius: 9px; background: none; }
+.sugg:hover, .sugg:focus-visible { background: var(--soft); }
+.sugg span { color: var(--mute); font-size: 14px; }
+.sugg small { flex: 1 1 100%; font-size: 13px; color: var(--ok); font-weight: 600; }
+.sugg.no { cursor: not-allowed; }
+.sugg.no b, .sugg.no span { opacity: .55; }
+.sugg.no small { color: var(--red); }
+.sugg-none { padding: 10px 12px; color: var(--mute); }
+
+/* Squad picker */
+.picker-host { margin-top: 12px; background: var(--soft); border-color: var(--line); }
+.chosen { margin: 0; padding: 0; list-style: none; counter-reset: n; display: grid; gap: 6px; }
+.chosen:empty { display: none; }
+.chosen li { counter-increment: n; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
+.chosen li::before { content: counter(n) "."; color: var(--mute); font-weight: 700; min-width: 1.6em; }
+.chosen li > span { flex: 1; overflow-wrap: anywhere; }
+.chosen .sub { color: var(--mute); font-size: 14px; }
+.x { flex: none; width: 40px; min-height: 40px; border: 0; border-radius: 9px; background: none; color: var(--red); font-size: 18px; }
+.x:hover { background: var(--soft); }
+.squad-count { margin: 0; font-weight: 700; }
+.squad-count.ok { color: var(--ok); }
+.squad-count.due { color: #b07d00; }
+@media (prefers-color-scheme: dark) { .squad-count.due { color: #f0c24b; } }
+.sticky-tools { position: sticky; bottom: 0; padding: 10px 0 2px; background: linear-gradient(transparent, var(--soft) 30%); }
+.linkish { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.squad .sub { color: var(--mute); font-size: 14px; }
+.idset { border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 14px 14px; margin: 0; display: grid; gap: 10px; }
+.idset legend { font-size: 14px; font-weight: 600; color: var(--mute); padding: 0 4px; }
+.reg-form { margin: 8px 0 16px; }
+
+/* Players tab */
+.toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 16px 0 10px; }
+.toolbar .grow { flex: 1 1 260px; }
+.item .sub a { color: inherit; }
+.ban-line { display: block; margin-top: 4px; color: var(--red); font-weight: 600; }
+.dept-card summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-height: 28px; }
+.dept-card .sub { color: var(--mute); font-size: 14px; }
+.dept-list { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.dept-list li { display: inline-flex; align-items: center; gap: 2px; padding-left: 12px; border: 1.5px solid var(--line); border-radius: 999px; font-weight: 600; font-size: 14px; }
+.dept-list .x { width: 34px; min-height: 34px; font-size: 14px; border-radius: 999px; }
+
+/* Activity log */
+.log { gap: 0; border: 1.5px solid var(--line); border-radius: 14px; overflow: hidden; }
+.log-row { display: grid; grid-template-columns: 170px 220px 1fr; gap: 4px 14px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--card); }
+.log-row:first-child { border-top: 0; }
+.log-row time { color: var(--mute); font-size: 14px; }
+.log-row .what { overflow-wrap: anywhere; }
+.role-tag { font-size: 12px; font-weight: 700; padding: 0 7px; border-radius: 999px; background: var(--soft); color: var(--mute); }
+@media (max-width: 760px) { .log-row { grid-template-columns: 1fr; } }
+
+/* First-login details */
+.confirm-card { max-width: 640px; margin: 8px auto 0; }
+.picker-box a { color: inherit; font-weight: 700; text-underline-offset: 3px; }

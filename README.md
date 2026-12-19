@@ -8,50 +8,60 @@ Live site: https://mcg.iisc.workers.dev/
 
 | File | What it does |
 | --- | --- |
-| `public/index.html`, `public/app.js` | The public schedule anyone can see |
+| `public/index.html`, `public/app.js` | The public schedule anyone can see, 30 days back and 30 days ahead |
+| `public/captains.html` | Teams' Captains: every team with its captain's name, mobile and email |
 | `public/login.html` | The single login page for the CEO, admins and captains |
 | `public/dashboard.html`, `public/dashboard.js` | What each role sees after logging in |
-| `public/match.html`, `public/match.js` | One match: both teams, timings and squads; captains add squads or cancel here |
+| `public/match.html`, `public/match.js` | One match: both teams, timings and squads; captains pick squads or cancel here |
+| `public/players.js` | Player registration, name search with suggestions, and the squad picker |
 | `public/sw.js`, `public/manifest.webmanifest` | Shows reminders on captains' devices; lets the site be added to a phone's Home Screen |
 | `public/lib.js` | Small helpers shared by the pages |
 | `public/styles.css` | Colours, fonts and layout for desktop and mobile |
 | `public/img/` | The ground photo used in the header |
-| `src/worker.js` | The server: logins, slots, bookings, bans and the booking window, stored in a D1 database |
+| `src/worker.js` | The server: logins, slots, bookings, players, squads, bans, booking cycles and the activity log, stored in a D1 database |
 | `wrangler.jsonc` | Cloudflare settings: the server, the `public` folder and the database |
 
 ## Who can do what
 
-| | CEO | Admin | Captain |
-| --- | --- | --- | --- |
-| Weekly slots (add, edit, delete, copy) | Yes | Yes | No |
-| Booking window (open now or later, last date, slots per team) | Yes | Yes | No |
-| Add or remove any team in any slot | Yes | Yes | No |
-| Create captain logins, reset their passwords | Yes | Yes | No |
-| Ban and unban teams or players | Yes | Yes | No |
-| Create admins, reset their passwords | Yes | No | No |
-| Edit any squad, remove any team at any time | Yes | Yes | No |
-| Set the cancellation cut-off and squad deadline | Yes | Yes | No |
-| Change own password | Yes | Yes | Yes |
-| Add or edit own squad (due before the match, editable until hours after it), cancel (until the cut-off) | No | No | Yes |
-| Book a place in a slot for own team (within the limits), cancel own bookings | No | No | Yes |
+| | CEO | Admin | Captain | Public |
+| --- | --- | --- | --- | --- |
+| See the schedule (30 days back, 30 ahead), match pages and Teams' Captains | Yes | Yes | Yes | Yes |
+| Weekly slots (add, edit, delete, copy; changes count from today, past dates keep their slots) | Yes | Yes | No | No |
+| Booking cycle (start now or schedule, cycle start and end dates, limits) | Yes | Yes | No | No |
+| Add or remove any team in any slot, edit any squad | Yes | Yes | No | No |
+| Create captain logins, reset their passwords | Yes | Yes | No | No |
+| Department list for player registration | Yes | Yes | No | No |
+| Edit or delete players, see SR and membership numbers | Yes | Yes | No | No |
+| Ban teams or players, with a reason and an optional end date | Yes | Yes | No | No |
+| Activity log | Yes | Yes | No | No |
+| Create admins, reset their passwords | Yes | No | No | No |
+| Register players, see all players (without SR / membership numbers) | Yes | Yes | Yes | No |
+| Book slots for own team, cancel (until the cut-off), pick own squad | No | No | Yes | No |
+| Confirm own name, email and mobile on each new login; change own password | Yes | Yes | Yes | No |
 
 ## How booking works
 
+- Admins open booking for a **cycle**: a first and last match date. Booking can start now or at a set time.
+  The end date can be changed later. When a cycle has ended, admins start or schedule the next one.
 - Each slot is a match between **two teams**. The schedule shows "Open", "Team A vs Open" or "Team A vs Team B".
+- Each team can book a set number of slots per cycle. Cancelled bookings no longer count.
 - When many captains press Book at the same moment, the database handles the requests strictly one at a time
   (D1 is single-threaded per database). One statement checks the slot has space, the team is not already in it,
   and the team is under its limit, and inserts the booking. The first two requests to arrive get the slot;
   everyone else is told it is full. Double bookings cannot happen.
 - Captains waiting for a scheduled opening see a countdown, and the page refreshes itself when booking opens.
 
-## Squads and deadlines
+## Players and squads
 
-- Every team adds a squad of at least 11 players (up to 20) on the match page, before the match starts.
-- Captains can keep changing their squad until a set number of hours after the match ends
-  (default 48), for last-minute changes.
-- Captains can cancel until the cancellation cut-off (default 24 hours before the match).
-- Both numbers are set by admins under Booking window > Limits. Admins can always edit squads and remove teams.
-- Players on the ban list cannot be added to a squad.
+- Players are registered once (name, department from the admins' list, IISc email, mobile, and the last 5 digits
+  of the SR No., a Gymkhana membership No., or NA). Any captain can then pick them.
+- Captains build a squad by searching names and tapping suggestions (name and department). They cannot type
+  a name freely: a player who is not found must be registered first.
+- A squad has 11 to 20 players, due before the match starts, and can be changed until a set number of hours
+  after the match ends (default 48). Captains can cancel until the cut-off (default 24 hours before).
+- Each player can play a set number of matches per cycle (by default the same as the slots per team). A player who
+  has reached it, is in the other team's squad for the same match, or is banned up to the match date shows greyed
+  out with the reason. Removing a player from a squad or cancelling a booking frees that match again.
 
 ## Squad reminders
 
@@ -74,4 +84,5 @@ The site is hosted free on Cloudflare Workers with a D1 database, connected to t
 
 ## Status
 
-Step 2: logins for the CEO, admins and captains; weekly slots; booking window; bans; captain bookings.
+Step 3: booking cycles, registered players and squads, player limits, bans with end dates, Teams' Captains,
+details confirmed on each login, slot history and the activity log.

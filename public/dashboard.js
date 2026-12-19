@@ -1,14 +1,14 @@
 // Dashboard after logging in. What you see depends on your role: CEO, admin or captain.
 {
-  const { esc, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, addDays, matchText } = MCG;
+  const { esc, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, addDays, matchText, banLine, shortDay } = MCG;
   const $ = (id) => document.getElementById(id);
   const panel = $('panel');
   let me = null, myBan = null, seq = 0, timer = null;
 
   const TABS = {
-    captain: [['book', 'Book a slot'], ['mine', 'My bookings'], ['account', 'Account']],
-    admin: [['bookings', 'Bookings'], ['squads', 'Squads'], ['slots', 'Slots'], ['window', 'Booking window'], ['captains', 'Captains'], ['bans', 'Bans'], ['account', 'Account']],
-    ceo: [['bookings', 'Bookings'], ['squads', 'Squads'], ['slots', 'Slots'], ['window', 'Booking window'], ['captains', 'Captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['account', 'Account']],
+    captain: [['book', 'Book a slot'], ['mine', 'My bookings'], ['players', 'Players'], ['account', 'Account']],
+    admin: [['bookings', 'Bookings'], ['squads', 'Squads'], ['players', 'Players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['bans', 'Bans'], ['activity', 'Activity log'], ['account', 'Account']],
+    ceo: [['bookings', 'Bookings'], ['squads', 'Squads'], ['players', 'Players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['activity', 'Activity log'], ['account', 'Account']],
   };
   const ROLE = { ceo: 'CEO', admin: 'Admin', captain: 'Captain' };
   const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
@@ -89,7 +89,7 @@
     const my = ++seq;
     const cur = current();
     $('tabs').innerHTML = tabs().map(([k, label]) => `<a href="#${k}"${k === cur ? ' aria-current="page"' : ''}>${esc(label)}</a>`).join('');
-    panel.onclick = panel.onsubmit = panel.onchange = null;
+    panel.onclick = panel.onsubmit = panel.onchange = panel.oninput = null;
     clearInterval(timer); timer = null;
     try {
       const html = await VIEWS[cur].load();
@@ -98,6 +98,7 @@
       VIEWS[cur].bind && VIEWS[cur].bind();
     } catch (e) {
       if (e.status === 401) return location.replace('/login');
+      if (e.status === 428) { confirmed = false; return confirmScreen(); }
       if (my === seq) panel.innerHTML = `<p class="notice bad">${esc(e.message)}</p>`;
     }
   }
@@ -106,20 +107,25 @@
   // ---------- captain: book a slot ----------
   const book = {
     async load() {
-      const [s, mine, meR] = await Promise.all([api('/api/schedule?days=62'), api('/api/bookings'), api('/api/me')]);
+      const n = nowIST();
+      const [s, mine, meR] = await Promise.all([api('/api/schedule?days=62'), api(`/api/bookings?from=${addDays(n.date, -120)}&to=${addDays(n.date, 120)}`), api('/api/me')]);
       myBan = meR.ban;
       book.offset = s.server_ms - Date.now(); // difference between this phone's clock and the server's
       book.openAt = s.booking.state === 'scheduled' ? s.booking.open_at : null;
-      const b = s.booking, used = mine.bookings.length, per = s.teams_per_slot || 2;
+      const b = s.booking, per = s.teams_per_slot || 2;
+      const inCycle = (d) => (!b.cycle_start || d >= b.cycle_start) && (!b.until || d <= b.until);
+      const used = mine.bookings.filter((x) => inCycle(x.date)).length;
       const canBook = b.state === 'open' && !myBan && used < b.per_team;
       let notes = '';
-      if (myBan) notes += `<p class="notice bad">Your team is banned from booking. Reason: ${esc(myBan.reason)}</p>`;
-      notes += squadBanner(mine.bookings, mine.min_squad, mine.server_ms);
-      if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))} Your team can hold ${b.per_team} upcoming ${b.per_team === 1 ? 'booking' : 'bookings'} at a time, and you have ${used}.</p>`;
+      if (myBan) notes += `<p class="notice bad">Your team is ${esc(banLine(myBan).replace(/^B/, 'b'))}. You cannot book slots${myBan.until ? ' until the ban ends' : ''}. Please contact an admin.</p>`;
+      notes += squadBanner(mine.bookings.filter((x) => x.date >= n.date), mine.min_squad, mine.server_ms);
+      if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))} Your team can book ${b.per_team} ${b.per_team === 1 ? 'slot' : 'slots'} in this cycle and has booked ${used}. Each player can play ${b.player_limit} ${b.player_limit === 1 ? 'match' : 'matches'} in the cycle.</p>`;
       else if (b.state === 'scheduled') notes += `<p class="notice wait">${esc(bookingLine(b))} <span id="countdown"></span></p>`;
       else notes += `<p class="notice wait">${esc(bookingLine(b))}</p>`;
-      const lastDay = b.state === 'open' || b.state === 'scheduled' ? (b.until || s.today) : addDays(s.today, 6);
-      const days = s.days.filter((d) => d.date <= lastDay && d.slots.length);
+      const live = b.state === 'open' || b.state === 'scheduled';
+      const firstDay = live && b.cycle_start && b.cycle_start > s.today ? b.cycle_start : s.today;
+      const lastDay = live ? (b.until || s.today) : addDays(s.today, 6);
+      const days = s.days.filter((d) => d.date >= firstDay && d.date <= lastDay && d.slots.length);
       const groups = days.map((d) => `<section class="daygroup"><h3>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h3><ul class="list">${
         d.slots.map((sl) => {
           const over = isOver(d.date, sl.start), n = sl.bookings.length;
@@ -131,7 +137,7 @@
           else if (n >= per) { cls = 'booked'; right = `<span class="sub">Full</span>${link}`; }
           else {
             cls = n ? 'half' : '';
-            right = `${link}<button class="btn primary small" data-act="book" data-date="${esc(d.date)}" data-slot="${sl.slot_id}"${canBook && sl.slot_id ? '' : ' disabled'}>${n ? 'Book (play them)' : 'Book'}</button>`;
+            right = `${link}<button class="btn primary small" data-act="book" data-date="${esc(d.date)}" data-slot="${sl.slot_id}"${canBook && sl.slot_id && inCycle(d.date) ? '' : ' disabled'}>${n ? 'Book (play them)' : 'Book'}</button>`;
           }
           return `<li class="item ${cls}"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)}</span>
             <span class="match">${esc(over && !n ? 'Not booked' : matchText(sl.bookings))}</span></div><div class="acts">${right}</div></li>`;
@@ -200,30 +206,164 @@
     },
   };
 
+  // ---------- everyone: your details (asked on the first login, confirmed on every new login) ----------
+  const detailFields = (u) => `<div class="grid-form">
+      <label class="f">Your full name<input name="name" maxlength="60" autocomplete="name" value="${esc(u.name)}" required></label>
+      <label class="f">Email<input name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" value="${esc(u.email)}" required></label>
+      <label class="f">Mobile number<input name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="16" placeholder="10 digits" value="${esc(u.phone)}" required></label>
+    </div>`;
+  const saveDetails = async (form) => {
+    const f = fields(form);
+    if (!f.name.trim() || !f.email.trim() || !f.phone.trim()) throw new Error('Please fill in your name, email and mobile number.');
+    const r = await api('/api/me/profile', { method: 'POST', body: f });
+    me = r.user;
+    drawWho();
+  };
+  function confirmScreen() {
+    const first = !me.name;
+    $('tabs').innerHTML = '';
+    panel.innerHTML = `<form class="card stack-gap confirm-card" data-form="confirm" novalidate>
+        <h2 style="margin:0">${first ? 'Welcome! Add your details' : 'Confirm your details'}</h2>
+        <p class="hint" style="margin:0">${first ? 'Before you start, tell us who you are. You only do this once; after that you just check these on each new login.'
+          : 'You logged in on a new browser or after logging out. Check your details, change anything that is out of date, then confirm.'}
+          ${me.role === 'captain' ? " Your name, mobile number and email are shown on the public Teams' Captains page so other teams can reach you." : ''}</p>
+        ${detailFields(me)}
+        <button class="btn primary" type="submit">Confirm details</button>
+      </form>`;
+    panel.onsubmit = (e) => {
+      e.preventDefault();
+      run(e.target.querySelector('button'), async () => { await saveDetails(e.target); confirmed = true; toast('Details confirmed'); show(); });
+    };
+    panel.querySelector(first ? 'input[name="name"]' : 'button[type="submit"]').focus();
+  }
+
   // ---------- everyone: account ----------
   const account = {
     async load() {
       return `<h2>Account</h2>
         <p class="hint">Logged in as <b>${esc(me.username)}</b> (${ROLE[me.role]})${me.team ? ` · Team: ${esc(me.team)}` : ''}</p>
-        <form class="card stack-gap" data-form="password" style="max-width:520px" novalidate>
+        <form class="card stack-gap" data-form="details" style="max-width:640px" novalidate>
+          <h3 style="margin:0">Your details</h3>
+          ${me.role === 'captain' ? `<p class="hint" style="margin:0">Shown on the public <a href="/captains">Teams' Captains</a> page.</p>` : ''}
+          ${detailFields(me)}
+          <button class="btn primary" type="submit">Save details</button>
+        </form>
+        <form class="card stack-gap" data-form="password" style="max-width:640px;margin-top:16px" novalidate>
           <h3 style="margin:0">Change your password</h3>
           <label class="f">Current password<input name="current" type="password" autocomplete="current-password" required></label>
           <label class="f">New password<input name="next" type="password" autocomplete="new-password" minlength="4" required></label>
           <label class="f">New password again<input name="again" type="password" autocomplete="new-password" required></label>
           <button class="btn primary" type="submit">Change password</button>
-        </form>${me.role === 'captain' ? `<div style="max-width:520px;margin-top:16px">${await reminderCard().catch(() => '')}</div>` : ''}`;
+        </form>${me.role === 'captain' ? `<div style="max-width:640px;margin-top:16px">${await reminderCard().catch(() => '')}</div>` : ''}`;
     },
     bind() {
       panel.onclick = (e) => { pushClick(e); };
       panel.onsubmit = (e) => {
         e.preventDefault();
-        const f = fields(e.target), btn = e.target.querySelector('button');
+        const form = e.target, btn = form.querySelector('button');
+        if (form.dataset.form === 'details') return run(btn, async () => { await saveDetails(form); toast('Details saved'); });
+        const f = fields(form);
         if (f.next.length < 4) return toast('The new password must be at least 4 characters.', true);
         if (f.next !== f.again) return toast('The two new passwords do not match.', true);
-        run(btn, async () => { await api('/api/me/password', { method: 'POST', body: { current: f.current, next: f.next } }); e.target.reset(); toast('Password changed'); });
+        run(btn, async () => { await api('/api/me/password', { method: 'POST', body: { current: f.current, next: f.next } }); form.reset(); toast('Password changed'); });
       };
     },
   };
+
+  // ---------- everyone: registered players ----------
+  let playerQ = '';
+  const players = {
+    async load() {
+      const staff = me.role !== 'captain';
+      const [r, d] = await Promise.all([api('/api/players'), staff ? api('/api/departments') : { departments: [] }]);
+      const depts = d.departments;
+      players.list = r.players;
+      const L = r.player_limit;
+      const cyc = r.cycle.from && r.cycle.to ? ` (${shortDay(r.cycle.from)} to ${shortDay(r.cycle.to)})` : '';
+      const deptBox = staff ? `<details class="card dept-card"${depts.length ? '' : ' open'}><summary><b>Departments (${depts.length})</b> <span class="sub">The list captains choose from when registering a player</span></summary>
+          <form class="stack-gap" data-form="depts" style="margin-top:12px" novalidate>
+            <label class="f">Add departments, one per line<textarea name="names" rows="4" placeholder="Computer Science and Automation\nElectrical Communication Engineering"></textarea></label>
+            <button class="btn primary" type="submit">Add</button>
+          </form>
+          ${depts.length ? `<ul class="dept-list">${depts.map((d) => `<li>${esc(d.name)} <button class="x" type="button" data-act="dept-del" data-id="${d.id}" data-name="${esc(d.name)}" aria-label="Remove ${esc(d.name)}">✕</button></li>`).join('')}</ul>` : '<p class="notice wait" style="margin:12px 0 0">Add the departments first. Captains cannot register players until there is at least one.</p>'}
+        </details>` : '';
+      return `<h2>Players</h2>
+        <p class="hint">Every registered player. Captains build squads from this list. Each player can play ${L} ${L === 1 ? 'match' : 'matches'} in the current booking cycle${esc(cyc)}; a cancelled booking or a player taken out of a squad frees that match up again.${staff ? '' : ' SR and membership numbers are only visible to admins.'}</p>
+        ${deptBox}
+        <div class="toolbar">
+          <label class="f grow">Search by name or department<input type="search" data-q value="${esc(playerQ)}" placeholder="Type to filter" autocomplete="off"></label>
+          <button class="btn primary" type="button" data-act="reg-open">Register a player</button>
+        </div>
+        <div data-reg></div>
+        <p class="hint" data-shown></p>
+        <ul class="list" data-players></ul>`;
+    },
+    draw() {
+      const staff = me.role !== 'captain';
+      const q = playerQ.trim().toLowerCase();
+      const list = players.list.filter((p) => !q || `${p.name} ${p.department}`.toLowerCase().includes(q));
+      panel.querySelector('[data-shown]').textContent = `${list.length} of ${players.list.length} players`;
+      const ID = { sr: 'SR No.', gymkhana: 'Gymkhana No.', na: 'NA' };
+      panel.querySelector('[data-players]').innerHTML = list.slice(0, 300).map((p) => `<li class="item${p.ban ? ' over-due' : ''}" data-pid="${p.id}"><div class="main">
+          <b>${esc(p.name)}${p.ban ? '<span class="badge">Banned</span>' : ''}</b>
+          <span class="sub">${esc(p.department)}</span>
+          <span class="sub" style="display:block"><a href="mailto:${esc(p.email)}">${esc(p.email)}</a> · <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
+          ${staff ? `<span class="sub" style="display:block">${esc(ID[p.id_type])}${p.id_number ? ': ' + esc(p.id_number) : ''}${p.added_by ? ` · registered by ${esc(p.added_by)}` : ''}</span>` : ''}
+          <span class="sub" style="display:block">Matches this cycle: <b style="display:inline;font-size:inherit">${p.played}</b></span>
+          ${p.ban ? `<span class="sub ban-line">${esc(banLine(p.ban))}</span>` : ''}</div>
+          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
+          <div class="p-form" style="flex:1 1 100%" hidden></div>` : ''}</li>`).join('')
+        || `<li class="empty-note">${players.list.length ? 'No player matches your search.' : 'No players registered yet.'}</li>`;
+      if (list.length > 300) panel.querySelector('[data-shown]').textContent += ' (showing the first 300: search to narrow down)';
+    },
+    bind() {
+      players.draw();
+      panel.oninput = (e) => { if (e.target.matches('[data-q]')) { playerQ = e.target.value; players.draw(); } };
+      panel.onchange = (e) => { if (e.target.name === 'id_type') MCG.idTypeChanged(e.target.form); };
+      panel.onclick = async (e) => {
+        const b = e.target.closest('[data-act]');
+        if (!b) return;
+        const act = b.dataset.act, item = b.closest('[data-pid]'), p = item && players.list.find((x) => String(x.id) === item.dataset.pid);
+        if (act === 'reg-open') { try { panel.querySelector('[data-reg]').innerHTML = await MCG.registerForm(); panel.querySelector('[data-reg] input').focus(); } catch (x) { toast(x.message, true); } return; }
+        if (act === 'reg-close') { b.closest('[data-reg], .p-form').innerHTML = ''; return; }
+        if (act === 'dept-del') {
+          if (confirm(`Remove ${b.dataset.name} from the list? Players already registered keep it.`)) run(b, async () => { await api(`/api/departments/${b.dataset.id}`, { method: 'DELETE' }); toast('Department removed'); refresh(); });
+          return;
+        }
+        if (act === 'p-edit' || act === 'p-ban') {
+          const box = item.querySelector('.p-form');
+          if (!box.hidden && box.dataset.kind === act) { box.hidden = true; return; }
+          box.dataset.kind = act; box.hidden = false;
+          box.innerHTML = act === 'p-edit'
+            ? `<form class="card stack-gap" data-form="p-edit" data-id="${p.id}" novalidate><h3 style="margin:0">Edit ${esc(p.name)}</h3>${MCG.playerFields(await MCG.departments(), p)}<button class="btn primary" type="submit">Save player</button></form>`
+            : banForm({ player_id: p.id }, p.name);
+          return;
+        }
+        if (act === 'p-del' && confirm(`Delete ${b.dataset.name}? This is only allowed if they have never been in a squad.`)) run(b, async () => { await api(`/api/players/${p.id}`, { method: 'DELETE' }); toast('Player deleted'); refresh(); });
+      };
+      panel.onsubmit = (e) => {
+        e.preventDefault();
+        const form = e.target, btn = form.querySelector('button[type="submit"]'), kind = form.dataset.form;
+        if (kind === 'register') return run(btn, async () => { await MCG.submitRegister(form); refresh(); });
+        if (kind === 'p-edit') return run(btn, async () => { await api(`/api/players/${form.dataset.id}`, { method: 'PUT', body: MCG.readPlayer(form) }); toast('Player saved'); refresh(); });
+        if (kind === 'ban') return submitBan(form, btn);
+        if (kind === 'depts') return run(btn, async () => { const r = await api('/api/departments', { method: 'POST', body: { names: fields(form).names } }); toast(r.added ? `${r.added} added` : 'Already in the list'); refresh(); });
+      };
+    },
+  };
+
+  // A small form to ban a team or a player, with a reason and an optional end date.
+  const banForm = (target, name) => `<form class="card stack-gap" data-form="ban" data-target='${esc(JSON.stringify(target))}' novalidate>
+      <h3 style="margin:0">Ban ${esc(name)}</h3>
+      <label class="f">Reason (shown to admins${target.player_id ? ' and captains' : ' and to this captain'})<textarea name="reason" maxlength="300" rows="2" required></textarea></label>
+      <label class="f">Banned until and including (leave empty for no end date)<input name="until" type="date" min="${esc(nowIST().date)}"></label>
+      <button class="btn primary" type="submit">Ban</button>
+    </form>`;
+  function submitBan(form, btn) {
+    const f = fields(form);
+    if (!f.reason.trim()) return toast('Please give a reason.', true);
+    run(btn, async () => { await api('/api/bans', { method: 'POST', body: { ...JSON.parse(form.dataset.target), reason: f.reason, until: f.until || null } }); toast('Banned'); refresh(); });
+  }
 
   // ---------- staff: bookings ----------
   let bookRange = 14;
@@ -307,7 +447,7 @@
         </form></li>`).join('');
       const dayChecks = (name, checked) => `<div class="checks">${WEEK_ORDER.map((d) => `<label><input type="checkbox" name="${name}" value="${d}"${checked(d) ? ' checked' : ''}>${WEEKDAYS[d].slice(0, 3)}</label>`).join('')}</div>`;
       return `<h2>Slots</h2>
-        <p class="hint">Slots repeat every week on their day, for all future dates, until you change them. Bookings already made keep their times.</p>
+        <p class="hint">Slots repeat every week on their day until you change them. Changes count from today onwards: past dates keep the slots they had, and bookings already made keep their times.</p>
         <div class="chooser">${WEEK_ORDER.map((d) => `<button type="button" data-day="${d}" aria-pressed="${d === slotDay}">${WEEKDAYS[d].slice(0, 3)} (${count(d)})</button>`).join('')}</div>
         <h3>${WEEKDAYS[slotDay]} slots</h3>
         ${items ? `<ul class="list">${items}</ul>` : `<p class="empty-note">No slots on ${WEEKDAYS[slotDay]} yet.</p>`}
@@ -336,7 +476,7 @@
         if (ed) { const f = ed.closest('.item').querySelector('form'); f.hidden = !f.hidden; return; }
         if (e.target.closest('[data-act="all"]')) { panel.querySelectorAll('input[name="days"]').forEach((c) => (c.checked = true)); return; }
         const del = e.target.closest('[data-act="del"]');
-        if (del && confirm('Delete this slot from every future week?')) run(del, async () => { await api(`/api/slots/${del.dataset.id}`, { method: 'DELETE' }); toast('Slot deleted'); refresh(); });
+        if (del && confirm('Delete this slot from today onwards? Past dates keep it, and bookings already made stay.')) run(del, async () => { await api(`/api/slots/${del.dataset.id}`, { method: 'DELETE' }); toast('Slot deleted'); refresh(); });
       };
       panel.onsubmit = (e) => {
         e.preventDefault();
@@ -357,25 +497,33 @@
     },
   };
 
-  // ---------- staff: booking window ----------
+  // ---------- staff: booking cycle ----------
   let win = null;
   const bookingWindow = {
     async load() {
       const s = win = await api('/api/settings');
       const n = nowIST();
-      const until = s.until && s.until >= n.date ? s.until : addDays(n.date, 13);
+      const live = s.until && s.until >= n.date && s.state !== 'ended';
+      const cStart = live && s.cycle_start ? s.cycle_start : n.date;
+      const cEnd = live ? s.until : addDays(n.date, 13);
       const later = s.state === 'scheduled' ? toLocalInput(s.open_at) : `${addDays(n.date, 1)}T09:00`;
       const word = { open: 'Open', scheduled: 'Scheduled', closed: 'Stopped', ended: 'Ended' }[s.state];
       const cls = { open: '', scheduled: 'wait', closed: 'bad', ended: 'bad' }[s.state];
       const longDay = (d) => fmtDay(d, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-      return `<h2>Booking window</h2>
+      const cycle = s.cycle_start && s.until ? `${longDay(s.cycle_start)} to ${longDay(s.until)}` : s.until ? `up to ${longDay(s.until)}` : 'not set';
+      const cycleFields = (start, end) => `<div class="grid-form">
+          <label class="f">Cycle starts (first match date)<input name="cycle_start" type="date" value="${esc(start)}" required></label>
+          <label class="f">Cycle ends (last match date)<input name="until" type="date" min="${esc(n.date)}" value="${esc(end)}" required></label>
+        </div>`;
+      return `<h2>Booking cycle</h2>
         <div class="status-card ${cls}">
           <span class="state-word">Booking is ${word.toLowerCase()}</span>
-          <span>${s.state === 'open' ? `Captains can book dates up to ${esc(longDay(s.until))}.`
-            : s.state === 'scheduled' ? `Opens on ${esc(fmtMoment(s.open_at))}${s.until ? `, for dates up to ${esc(longDay(s.until))}` : ''}. Captains cannot book until then.`
-            : s.state === 'ended' ? 'The last bookable date has passed. Captains cannot book.'
+          <span>${s.state === 'open' ? 'Captains can book slots in this cycle now.'
+            : s.state === 'scheduled' ? `Opens on ${esc(fmtMoment(s.open_at))}. Captains cannot book until then.`
+            : s.state === 'ended' ? 'This cycle has ended. Start or schedule a new cycle to open booking for the coming slots.'
             : 'Captains cannot book right now.'}</span>
-          <span>Each team can hold ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'} at a time. Cancellations close ${s.cancel_hours} h before each match. Squads are due before the start and can be changed until ${s.squad_hours} h after the match.</span>
+          <span>Current cycle: <b>${esc(cycle)}</b></span>
+          <span>Each team can book ${s.per_team} ${s.per_team === 1 ? 'slot' : 'slots'} in a cycle. Each player can play ${s.player_limit} ${s.player_limit === 1 ? 'match' : 'matches'} in a cycle. Cancellations close ${s.cancel_hours} h before each match. Squads are due before the start and can be changed until ${s.squad_hours} h after the match.</span>
         </div>
         <div class="win-actions">
           <button class="btn primary" type="button" data-act="show" data-target="start"${s.state === 'open' ? ' disabled' : ''}>Start booking now</button>
@@ -384,23 +532,32 @@
         </div>
         <form class="card stack-gap win-form" data-form="start" hidden novalidate>
           <h3 style="margin:0">Start booking now</h3>
-          <p class="hint" style="margin:0">Captains can book straight away.</p>
-          <label class="f">Teams can book dates up to and including<input name="until" type="date" min="${esc(n.date)}" value="${esc(until)}" required></label>
+          <p class="hint" style="margin:0">Captains can book straight away, for match dates from the cycle start to the cycle end. Slot and player limits count within the cycle.</p>
+          ${cycleFields(cStart, cEnd)}
           <button class="btn primary" type="submit">Start booking now</button>
         </form>
         <form class="card stack-gap win-form" data-form="schedule" hidden novalidate>
           <h3 style="margin:0">Schedule booking</h3>
           ${s.state === 'open' ? '<p class="notice wait" style="margin:0">Booking is open right now. Scheduling stops it straight away, and it opens again at the time you pick.</p>' : ''}
           <label class="f">Booking opens at (India time)<input name="open_at" type="datetime-local" value="${esc(later)}" required></label>
-          <label class="f">Teams can book dates up to and including<input name="until" type="date" min="${esc(n.date)}" value="${esc(until)}" required></label>
+          ${cycleFields(cStart, cEnd)}
           <button class="btn primary" type="submit">Schedule booking</button>
         </form>
+        ${s.until ? `<form class="card stack-gap" data-form="cycle" novalidate style="margin-bottom:16px">
+          <h3 style="margin:0">Change the current cycle's dates</h3>
+          <p class="hint" style="margin:0">Moves the cycle's start or end without stopping booking. To finish the cycle early, set the end to an earlier date; once it has passed, start or schedule a new cycle.</p>
+          <div class="grid-form">
+            <label class="f">Cycle starts<input name="cycle_start" type="date" value="${esc(s.cycle_start || '')}"></label>
+            <label class="f">Cycle ends<input name="until" type="date" value="${esc(s.until)}" required></label>
+          </div>
+          <button class="btn" type="submit">Save cycle dates</button>
+        </form>` : ''}
         <form class="card stack-gap" data-form="limits" novalidate>
           <h3 style="margin:0">Limits</h3>
-          <p class="hint" style="margin:0">Change these any time, including while booking is open. Lowering a number does not cancel bookings teams already have. Admins can always remove teams or edit squads, whatever these say.</p>
+          <p class="hint" style="margin:0">Change these any time, including while booking is open. Lowering a number does not cancel bookings or squads that already exist. Admins can always remove teams or edit squads, whatever these say.</p>
           <div class="grid-form">
-            <label class="f">Slots per team (upcoming bookings each team can hold)<input name="per_team" type="number" min="1" max="50" step="1" value="${s.per_team}" required></label>
-            <label class="f">Teams can book dates up to and including<input name="until" type="date" min="${esc(n.date)}" value="${esc(until)}" required></label>
+            <label class="f">Slots each team can book in a cycle<input name="per_team" type="number" min="1" max="50" step="1" value="${s.per_team}" required></label>
+            <label class="f">Matches each player can play in a cycle (empty = same as slots per team)<input name="player_limit" type="number" min="1" max="50" step="1" value="${s.player_limit_set ?? ''}" placeholder="${s.per_team}"></label>
             <label class="f">Captains can cancel until (hours before the match)<input name="cancel_hours" type="number" min="0" max="336" step="1" value="${s.cancel_hours}" required></label>
             <label class="f">Captains can still change squads for (hours after the match ends)<input name="squad_hours" type="number" min="0" max="336" step="1" value="${s.squad_hours}" required></label>
           </div>
@@ -425,38 +582,47 @@
       panel.onsubmit = (e) => {
         e.preventDefault();
         const form = e.target, f = fields(form), btn = form.querySelector('button[type="submit"]');
-        if (form.dataset.form === 'start') return run(btn, () => put({ mode: 'now', until: f.until }, 'Booking is open'));
-        if (form.dataset.form === 'schedule') {
+        const kind = form.dataset.form;
+        if ((kind === 'start' || kind === 'schedule') && (!f.cycle_start || !f.until)) return toast('Please pick the cycle start and end dates.', true);
+        if (f.cycle_start && f.until && f.until < f.cycle_start) return toast('The cycle must end on or after the day it starts.', true);
+        if (kind === 'start') return run(btn, () => put({ mode: 'now', cycle_start: f.cycle_start, until: f.until }, 'Booking is open'));
+        if (kind === 'schedule') {
           if (!f.open_at) return toast('Please pick when booking opens.', true);
           if (win && win.state === 'open' && !confirm('Booking is open right now. Scheduling stops it straight away until the time you picked. Continue?')) return;
-          return run(btn, () => put({ mode: 'later', open_at: f.open_at, until: f.until }, 'Booking scheduled'));
+          return run(btn, () => put({ mode: 'later', open_at: f.open_at, cycle_start: f.cycle_start, until: f.until }, 'Booking scheduled'));
         }
-        if (form.dataset.form === 'limits') return run(btn, () => put({ mode: 'keep', per_team: Number(f.per_team), until: f.until, cancel_hours: Number(f.cancel_hours), squad_hours: Number(f.squad_hours) }, 'Limits saved'));
+        if (kind === 'cycle') {
+          if (f.until < nowIST().date && !confirm('This end date has already passed, so the cycle ends now and captains can no longer book. Continue?')) return;
+          return run(btn, () => put({ mode: 'keep', cycle_start: f.cycle_start || null, until: f.until }, 'Cycle dates saved'));
+        }
+        if (kind === 'limits') return run(btn, () => put({ mode: 'keep', per_team: Number(f.per_team), player_limit: f.player_limit === '' ? null : Number(f.player_limit), cancel_hours: Number(f.cancel_hours), squad_hours: Number(f.squad_hours) }, 'Limits saved'));
       };
     },
   };
 
   // ---------- staff: captains ----------
+  const contact = (u) => u.name ? `${esc(u.name)}${u.phone ? ` · <a href="tel:${esc(u.phone)}">${esc(u.phone)}</a>` : ''}${u.email ? ` · <a href="mailto:${esc(u.email)}">${esc(u.email)}</a>` : ''}` : 'Has not added their details yet';
   const captains = {
     async load() {
       const { users } = await api('/api/users');
       const caps = users.filter((u) => u.role === 'captain');
-      const items = caps.map((c) => `<li class="item"><div class="main"><b>${esc(c.team || '(no team name)')}${c.ban_reason ? '<span class="badge">Banned</span>' : ''}</b>
-        <span class="sub">Username: ${esc(c.username)}${c.phone ? ' · ' + esc(c.phone) : ''}</span></div>
+      const items = caps.map((c) => `<li class="item${c.ban_reason ? ' over-due' : ''}"><div class="main"><b>${esc(c.team || '(no team name)')}${c.ban_reason ? '<span class="badge">Banned</span>' : ''}</b>
+        <span class="sub" style="display:block">${contact(c)}</span>
+        <span class="sub" style="display:block">Username: ${esc(c.username)}</span>
+        ${c.ban_reason ? `<span class="sub ban-line">${esc(banLine({ reason: c.ban_reason, until: c.ban_until }))}</span>` : ''}</div>
         <div class="acts">
           <button class="btn small" data-act="pw" data-id="${c.id}" data-name="${esc(c.username)}" type="button">New password</button>
           <button class="btn small" data-act="team" data-id="${c.id}" data-team="${esc(c.team)}" type="button">Rename team</button>
-          ${c.ban_reason ? '' : `<button class="btn small" data-act="ban" data-id="${c.id}" data-name="${esc(c.team || c.username)}" type="button">Ban</button>`}
+          ${c.ban_reason ? '' : `<button class="btn small" data-act="ban" data-id="${c.id}" data-name="${esc(c.team || c.username)}" type="button">Ban team</button>`}
           <button class="btn danger small" data-act="del" data-id="${c.id}" data-name="${esc(c.username)}" type="button">Delete</button>
-        </div></li>`).join('');
-      return `<h2>Captains</h2><p class="hint">Create a login for each team captain. Captains can book slots for their team.</p>
+        </div><div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('');
+      return `<h2>Captains</h2><p class="hint">Create a login for each team captain. Captains add their own name, email and mobile number the first time they log in.</p>
         <form class="card stack-gap" data-form="create" novalidate>
           <h3 style="margin:0">New captain login</h3>
           <div class="grid-form">
             <label class="f">Team name<input name="team" maxlength="60" required></label>
             <label class="f">Username<input name="username" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
             <label class="f">Password<input name="password" type="text" autocomplete="off" minlength="4" required></label>
-            <label class="f">Phone (optional)<input name="phone" type="tel" maxlength="20"></label>
           </div>
           <button class="btn primary" type="submit">Create captain login</button>
         </form>
@@ -466,8 +632,10 @@
     bind() {
       panel.onsubmit = (e) => {
         e.preventDefault();
-        const f = fields(e.target);
-        run(e.target.querySelector('button'), async () => {
+        const form = e.target;
+        if (form.dataset.form === 'ban') return submitBan(form, form.querySelector('button'));
+        const f = fields(form);
+        run(form.querySelector('button'), async () => {
           await api('/api/users', { method: 'POST', body: { ...f, role: 'captain' } });
           toast(`Captain login created for ${f.team}`); refresh();
         });
@@ -492,9 +660,10 @@
       return run(btn, async () => { await api(`/api/users/${id}`, { method: 'PUT', body: { team } }); toast('Team renamed'); refresh(); });
     }
     if (act === 'ban') {
-      const reason = prompt(`Why is ${name} being banned?`);
-      if (reason === null) return;
-      return run(btn, async () => { await api('/api/bans', { method: 'POST', body: { user_id: Number(id), reason } }); toast(`${name} banned`); refresh(); });
+      const box = btn.closest('.item').querySelector('.p-form');
+      box.hidden = !box.hidden;
+      if (!box.hidden) { box.innerHTML = banForm({ user_id: Number(id) }, name); box.querySelector('textarea').focus(); }
+      return;
     }
     if (act === 'del' && confirm(`Delete the login for ${name}? Their existing bookings stay on the schedule.`)) {
       return run(btn, async () => { await api(`/api/users/${id}`, { method: 'DELETE' }); toast('Login deleted'); refresh(); });
@@ -502,40 +671,57 @@
   }
 
   // ---------- staff: bans ----------
+  let banKind = 'team';
   const bans = {
     async load() {
       const [{ bans: list }, { users }] = await Promise.all([api('/api/bans'), api('/api/users')]);
       const caps = users.filter((u) => u.role === 'captain' && !u.ban_reason);
-      const items = list.map((b) => `<li class="item"><div class="main"><b>${esc(b.name)}${b.user_id ? ' <span class="sub">(captain login)</span>' : ''}</b>
-        <span class="sub">Reason: ${esc(b.reason)}</span>
-        <span class="sub" style="display:block">Banned${b.banned_by ? ' by ' + esc(b.banned_by) : ''} on ${esc(new Date(b.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }))}</span></div>
-        <div class="acts"><button class="btn small" data-act="unban" data-id="${b.id}" type="button">Unban</button></div></li>`).join('');
-      return `<h2>Bans</h2><p class="hint">A banned captain can still log in but cannot book. You can also keep a list of banned players by name.</p>
-        <form class="card stack-gap" data-form="ban" novalidate>
-          <h3 style="margin:0">Ban a team or player</h3>
-          <div class="grid-form">
-            <label class="f">Captain's team<select name="user_id"><option value="">A player (type the name below)</option>${caps.map((c) => `<option value="${c.id}">${esc(c.team || c.username)} (${esc(c.username)})</option>`).join('')}</select></label>
-            <label class="f">Player's name (if not a captain)<input name="name" maxlength="60"></label>
-          </div>
-          <label class="f">Reason<textarea name="reason" maxlength="300" required></textarea></label>
+      const day = (ms) => new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+      const row = (b) => `<li class="item${b.active ? ' over-due' : ' over'}"><div class="main"><b>${esc(b.name)} <span class="sub">${b.user_id ? '(team)' : b.player_id ? '(player)' : '(old name-only ban)'}</span></b>
+        <span class="sub" style="display:block">Reason: ${esc(b.reason)}</span>
+        <span class="sub" style="display:block">${b.until ? `${b.active ? 'Until' : 'Ended'} ${esc(shortDay(b.until))}` : 'No end date'} · banned${b.banned_by ? ' by ' + esc(b.banned_by) : ''} on ${esc(day(b.created_at))}</span></div>
+        <div class="acts"><button class="btn small" data-act="unban" data-id="${b.id}" type="button">${b.active ? 'Lift ban' : 'Delete'}</button></div></li>`;
+      const active = list.filter((b) => b.active), past = list.filter((b) => !b.active);
+      return `<h2>Bans</h2><p class="hint">A banned team's captain can still log in but cannot book slots. A banned player cannot be picked for any match on a date up to the end of the ban. Captains see player bans, with the reason and end date, in the players list.</p>
+        <div class="chooser">${[['team', 'Ban a team'], ['player', 'Ban a player']].map(([k, l]) => `<button type="button" data-kind="${k}" aria-pressed="${k === banKind}">${l}</button>`).join('')}</div>
+        <form class="card stack-gap" data-form="ban-new" novalidate>
+          ${banKind === 'team' ? `<label class="f">Team<select name="user_id"><option value="">Choose a team</option>${caps.map((c) => `<option value="${c.id}">${esc(c.team || c.username)} (${esc(c.username)})</option>`).join('')}</select></label>`
+            : `<label class="f">Player<input type="search" data-q placeholder="Type the player's name" autocomplete="off"></label><ul class="suggest" data-sugg hidden></ul>
+               <input type="hidden" name="player_id"><p class="notice" data-picked hidden style="margin:0"></p>`}
+          <label class="f">Reason<textarea name="reason" maxlength="300" rows="2" required></textarea></label>
+          <label class="f">Banned until and including (leave empty for no end date)<input name="until" type="date" min="${esc(nowIST().date)}"></label>
           <button class="btn primary" type="submit">Ban</button>
         </form>
-        <h3>Banned (${list.length})</h3>
-        ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">Nobody is banned.</p>'}`;
+        <h3>In force (${active.length})</h3>
+        ${active.length ? `<ul class="list">${active.map(row).join('')}</ul>` : '<p class="empty-note">Nobody is banned right now.</p>'}
+        ${past.length ? `<h3>Ended (${past.length})</h3><ul class="list">${past.map(row).join('')}</ul>` : ''}`;
     },
     bind() {
+      const q = panel.querySelector('[data-q]');
+      if (q) MCG.attachSearch(q, panel.querySelector('[data-sugg]'), {
+        decorate: (p) => p.ban ? { disabled: true, note: banLine(p.ban) } : { disabled: false, note: '' },
+        onPick: (p) => {
+          panel.querySelector('input[name="player_id"]').value = p.id;
+          const el = panel.querySelector('[data-picked]');
+          el.hidden = false; el.textContent = `Player: ${p.name} (${p.department})`;
+        },
+      });
       panel.onsubmit = (e) => {
         e.preventDefault();
         const f = fields(e.target);
-        if (!f.user_id && !f.name.trim()) return toast("Choose a captain's team or type a player's name.", true);
-        run(e.target.querySelector('button'), async () => {
-          await api('/api/bans', { method: 'POST', body: { user_id: f.user_id ? Number(f.user_id) : undefined, name: f.name, reason: f.reason } });
+        const target = banKind === 'team' ? { user_id: Number(f.user_id) } : { player_id: Number(f.player_id) };
+        if (!target.user_id && !target.player_id) return toast(banKind === 'team' ? 'Please choose a team.' : 'Please search for the player and tap their name.', true);
+        if (!f.reason.trim()) return toast('Please give a reason.', true);
+        run(e.target.querySelector('button[type="submit"]'), async () => {
+          await api('/api/bans', { method: 'POST', body: { ...target, reason: f.reason, until: f.until || null } });
           toast('Banned'); refresh();
         });
       };
       panel.onclick = (e) => {
+        const k = e.target.closest('[data-kind]');
+        if (k) { banKind = k.dataset.kind; return refresh(); }
         const btn = e.target.closest('[data-act="unban"]');
-        if (btn && confirm('Lift this ban?')) run(btn, async () => { await api(`/api/bans/${btn.dataset.id}`, { method: 'DELETE' }); toast('Ban lifted'); refresh(); });
+        if (btn && confirm(btn.textContent === 'Delete' ? 'Delete this ended ban from the list?' : 'Lift this ban now?')) run(btn, async () => { await api(`/api/bans/${btn.dataset.id}`, { method: 'DELETE' }); toast('Done'); refresh(); });
       };
     },
   };
@@ -545,7 +731,7 @@
     async load() {
       const { users } = await api('/api/users');
       const list = users.filter((u) => u.role === 'admin');
-      const items = list.map((a) => `<li class="item"><div class="main"><b>${esc(a.username)}</b><span class="sub">Admin</span></div>
+      const items = list.map((a) => `<li class="item"><div class="main"><b>${esc(a.name || a.username)}</b><span class="sub" style="display:block">Username: ${esc(a.username)}</span><span class="sub" style="display:block">${contact(a)}</span></div>
         <div class="acts"><button class="btn small" data-act="pw" data-id="${a.id}" data-name="${esc(a.username)}" type="button">New password</button>
         <button class="btn danger small" data-act="del" data-id="${a.id}" data-name="${esc(a.username)}" type="button">Delete</button></div></li>`).join('');
       return `<h2>Admins</h2><p class="hint">Only the CEO can see this. Admins can do everything except manage other admins.</p>
@@ -570,9 +756,40 @@
     },
   };
 
-  const VIEWS = { book, mine, account, bookings, squads, slots, window: bookingWindow, captains, bans, admins };
+  // ---------- staff: activity log ----------
+  let logWho = 'all';
+  const activity = {
+    async load() {
+      const r = await api(`/api/activity?who=${logWho}`);
+      activity.next = r.next;
+      return `<h2>Activity log</h2><p class="hint">Everything admins, the CEO and captains have done on the site, newest first.</p>
+        <div class="chooser">${[['all', 'Everyone'], ['staff', 'Admins and CEO'], ['captains', 'Captains']].map(([k, l]) => `<button type="button" data-who="${k}" aria-pressed="${k === logWho}">${l}</button>`).join('')}</div>
+        <ul class="list log" data-log>${activity.rows(r.entries) || '<li class="empty-note">Nothing yet.</li>'}</ul>
+        <button class="btn" type="button" data-act="more" style="margin-top:12px"${r.next ? '' : ' hidden'}>Show older</button>`;
+    },
+    rows: (list) => list.map((x) => `<li class="log-row"><time>${esc(new Date(x.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }))}</time>
+        <span><b>${esc(x.username)}</b> <span class="role-tag">${esc(ROLE[x.role] || x.role)}</span></span>
+        <span class="what"><b>${esc(x.action)}</b>${x.detail ? ` · ${esc(x.detail)}` : ''}</span></li>`).join(''),
+    bind() {
+      panel.onclick = (e) => {
+        const w = e.target.closest('[data-who]');
+        if (w) { logWho = w.dataset.who; return refresh(); }
+        const more = e.target.closest('[data-act="more"]');
+        if (more) run(more, async () => {
+          const r = await api(`/api/activity?who=${logWho}&before=${activity.next}`);
+          activity.next = r.next;
+          panel.querySelector('[data-log]').insertAdjacentHTML('beforeend', activity.rows(r.entries));
+          more.hidden = !r.next;
+        });
+      };
+    },
+  };
 
-  addEventListener('hashchange', () => { if (me) show(); });
+  const VIEWS = { book, mine, account, players, bookings, squads, slots, window: bookingWindow, captains, bans, admins, activity };
+
+  function drawWho() { $('who').innerHTML = `${esc(me.name || me.username)}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`; }
+  let confirmed = false;
+  addEventListener('hashchange', () => { if (me && confirmed) show(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   $('logout').addEventListener('click', () => run($('logout'), async () => { await api('/api/logout', { method: 'POST' }); location.replace('/login'); }));
 
@@ -581,7 +798,9 @@
       const r = await api('/api/me');
       if (!r.user) return location.replace('/login');
       me = r.user; myBan = r.ban;
-      $('who').innerHTML = `${esc(me.username)}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`;
+      drawWho();
+      if (!r.confirmed) return confirmScreen();
+      confirmed = true;
       show();
     } catch (e) {
       panel.innerHTML = `<p class="notice bad">${esc(e.message)}</p>`;
