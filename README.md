@@ -56,7 +56,7 @@ Live site: https://mcg.iisc.workers.dev/
 ## Players and squads
 
 - Players are registered once. The form asks for the designation first: Student, RA / Postdoc etc., Faculty or
-  Officer. Students then give the last 5 digits of their SR No., RAs and postdocs their Gymkhana membership No.,
+  Officer. Students then give their SR No. (the last 5 digits), RAs and postdocs their Gymkhana membership No.,
   and faculty and officers no number. Then name, department (from the admins' list), IISc email and mobile.
   Any captain can then pick the player. The same email, mobile number or SR No. cannot be registered twice.
 - The CEO can import many players at once from an Excel (.xlsx) or .csv sheet (Players > Import from Excel), using

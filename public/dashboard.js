@@ -309,7 +309,7 @@
           <b>${esc(p.name)}${p.ban ? '<span class="badge">Banned</span>' : ''}</b>
           <span class="sub">${esc(p.department)}</span>
           <span class="sub" style="display:block"><a href="mailto:${esc(p.email)}">${esc(p.email)}</a> · <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
-          <span class="sub" style="display:block">${esc(MCG.designationName(p) || 'Designation not set')}${staff && p.id_number ? ` · ${p.id_type === 'sr' ? 'SR No. (last 5)' : 'Membership No.'}: ${esc(p.id_number)}` : ''}${staff && p.added_by ? ` · registered by ${esc(p.added_by)}` : ''}</span>
+          <span class="sub" style="display:block">${esc(MCG.designationName(p) || 'Designation not set')}${staff && p.id_number ? ` · ${p.id_type === 'sr' ? 'SR No.' : 'Membership No.'}: ${esc(p.id_number)}` : ''}${staff && p.added_by ? ` · registered by ${esc(p.added_by)}` : ''}</span>
           <span class="sub" style="display:block">Matches this cycle: <b style="display:inline;font-size:inherit">${p.played}</b></span>
           ${p.ban ? `<span class="sub ban-line">${esc(banLine(p.ban))}</span>` : ''}</div>
           ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
@@ -366,7 +366,7 @@
     imp.rows = null;
     panel.querySelector('[data-imp]').innerHTML = `<div class="card stack-gap imp-card">
       <h3 style="margin:0">Import players from Excel</h3>
-      <p class="hint" style="margin:0">One player per row, with these columns: <b>Designation</b> (Student, RA / Postdoc etc., Faculty or Officer), <b>SR No. (last 5) / Membership No.</b>, <b>Name</b>, <b>Department</b>, <b>IISc email</b>, <b>Mobile</b>. <a href="/players-template.xlsx" download>Download the template</a>. An .xlsx or .csv file works.</p>
+      <p class="hint" style="margin:0">One player per row, with these columns: <b>Designation</b> (Student, RA / Postdoc etc., Faculty or Officer), <b>SR No. / Membership No.</b>, <b>Name</b>, <b>Department</b>, <b>IISc email</b>, <b>Mobile</b>. <a href="/players-template.xlsx" download>Download the template</a>. An .xlsx or .csv file works.</p>
       <label class="f">Choose the file<input type="file" data-imp-file accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"></label>
       <label class="tick"><input type="checkbox" data-imp-depts> Also add departments that are not in the list yet</label>
       <div data-imp-result aria-live="polite"></div>
