@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rules and Guidelines · IISc Main Cricket Ground</title>
+  <meta name="description" content="Booking rules and guidelines for the IISc Main Cricket Ground.">
+  <meta name="theme-color" content="#d9ebfb">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="IISc MCG">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="match-hd page-hd">
+    <div class="wrap">
+      <details class="menu">
+        <summary class="glass login-btn">Menu</summary>
+        <nav class="menu-list" aria-label="Site">
+          <a href="/">Schedule</a>
+          <a href="/captains">Teams' Captains</a>
+          <a href="/rules" aria-current="page">Rules and Guidelines</a>
+          <a href="/login" data-login>Log in</a>
+        </nav>
+      </details>
+      <div class="glass match-card">
+        <p class="kicker">IISc Main Cricket Ground</p>
+        <h1>Rules and Guidelines</h1>
+      </div>
+    </div>
+  </header>
+  <main class="wrap panel rules">
+    <p class="rules-intro">We have started this booking system so that everyone gets a fair and equal chance to play. Please read these rules carefully.</p>
+
+    <h2>Teams and players</h2>
+    <ol start="1">
+      <li><b>Gymkhana membership.</b> Every player, including guest players, must be a Gymkhana member.</li>
+      <li><b>Guest players.</b> A team can have any number of guest players. The captain books a slot, invites players from their department on the department WhatsApp group, and fills the rest of the team with guest players.</li>
+      <li><b>Merging teams.</b> Teams do not have to merge. Teams that merge can still play under one department's name.</li>
+      <li><b>More than one team.</b> A department with many players can make more than one team. Each team books its own slots.</li>
+    </ol>
+
+    <h2>Match limit</h2>
+    <ol start="5">
+      <li><b>Most matches a player can play.</b> <span data-limit>In each booking cycle, a player can play only as many matches as the number of slots one team can book in that cycle.</span> This counts every match they play, for their own department or as a guest. When you add a player to your squad, the website tells you if they have already reached this limit. So update your squad before the match, especially if you make last-minute changes.</li>
+    </ol>
+
+    <h2>Squads</h2>
+    <ol start="6">
+      <li><b>At least 11 players.</b> A team needs at least 11 players to play. If you cannot get 11, cancel your slot at least <span data-hours="cancel_hours">24 hours</span> before the match.</li>
+      <li><b>Squad on the website.</b> Add every player who plays to your squad on the website. Before the match starts, both captains must check that both squads are on the website. If either squad is missing, both captains get the penalty in rule 14.</li>
+      <li><b>Last-minute changes.</b> If your squad changes, update it on the website within <span data-hours="squad_hours">48 hours</span> after the match.</li>
+      <li><b>How to add players.</b>
+        <ul>
+          <li>Search for the player's name and add them to your squad.</li>
+          <li>If the name is not there, register the player with "Register a player". You only need to do this once for each player.</li>
+          <li>From your second match, the website fills in your last match's squad for you. Remove the players who are not playing, add the new ones, and save it for the current match.</li>
+        </ul>
+      </li>
+    </ol>
+
+    <h2>Match format</h2>
+    <ol start="10">
+      <li><b>Morning slots.</b> Up to 16 overs per innings.</li>
+      <li><b>Evening slots.</b> Up to 14 overs per innings on weekdays and Sundays. Up to 16 overs per innings on Saturdays.</li>
+      <li><b>One match per slot.</b> Only one match can be played in a slot, however many overs are played.</li>
+    </ol>
+
+    <h2>Breaking the rules</h2>
+    <ol start="13">
+      <li><b>Report it yourself.</b> If any rule is broken, the captain must report it in the group. Some examples are below, but this list is not exhaustive:
+        <ul>
+          <li>Playing someone who has already played the most matches allowed in the booking cycle.</li>
+          <li>Playing someone who is not a Gymkhana member, even by mistake.</li>
+          <li>Using a loophole in the booking system, such as entering wrong player names on the website or on CricHeroes.</li>
+          <li>Not adding the squad on the website.</li>
+        </ul>
+      </li>
+      <li><b>Penalties for captains.</b>
+        <ul>
+          <li><b>Reported within 24 hours after the match:</b> the captain is banned from now until two weeks after the current booking cycle ends.</li>
+          <li><b>Not reported within 24 hours after the match:</b> the captain is banned from now until four weeks after the current booking cycle ends.</li>
+        </ul>
+      </li>
+      <li><b>Penalty for players.</b> A player who plays more matches than allowed, by giving wrong details or using a loophole, is banned for two weeks.</li>
+    </ol>
+
+    <h2>Captain's responsibility</h2>
+    <ol start="16">
+      <li>The captain who books the slot is responsible for anything that goes wrong in that match, even if they do not play in it.</li>
+    </ol>
+  </main>
+  <script src="lib.js"></script>
+  <script>
+  {
+    // The deadlines and the match limit come from the admins' current settings, so this page always matches them.
+    const hours = (n) => `${n} ${n === 1 ? 'hour' : 'hours'}`;
+    MCG.api('/api/schedule?days=1').then((r) => {
+      const b = r.booking || {};
+      for (const el of document.querySelectorAll('[data-hours]')) {
+        const n = b[el.dataset.hours];
+        if (Number.isFinite(n)) el.textContent = hours(n);
+      }
+      if (Number.isFinite(b.player_limit)) {
+        const m = `${b.player_limit} ${b.player_limit === 1 ? 'match' : 'matches'}`;
+        document.querySelector('[data-limit]').textContent = b.player_limit === b.per_team
+          ? `In each booking cycle, a player can play only as many matches as the number of slots one team can book in that cycle (now ${m}).`
+          : `In each booking cycle, a player can play at most ${m}.`;
+      }
+    }).catch(() => {});
+    MCG.initMenu();
+  }
+  </script>
+</body>
+</html>
