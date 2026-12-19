@@ -46,7 +46,9 @@
       if (!username || !password) { $('err').textContent = 'Please enter your username and password.'; return; }
       $('go').disabled = true; $('go').textContent = 'Logging in…';
       try {
-        await MCG.api('/api/login', { method: 'POST', body: { username, password } });
+        // Phone or tablet (an iPad can describe itself as a Mac, but it has a touch screen), or computer.
+        const ua = navigator.userAgent, device = /Mobi|Android|iPhone|iPad|iPod|Tablet|Silk|Kindle/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'mobile' : 'computer';
+        await MCG.api('/api/login', { method: 'POST', body: { username, password, device } });
         location.replace('/dashboard');
       } catch (x) {
         $('err').textContent = x.message;

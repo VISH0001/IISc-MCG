@@ -106,6 +106,7 @@ const NEW_COLUMNS = [
   ['players', 'designation', 'TEXT'],
   ['users', 'email_alerts', 'INTEGER NOT NULL DEFAULT 1'],
   ['slots', 'single', 'INTEGER NOT NULL DEFAULT 0'], // 1 = a slot for one date only (valid_from = valid_to = that date)
+  ['sessions', 'device', 'TEXT'], ['sessions', 'created_at', 'INTEGER'], // 'mobile' (phone or tablet) or 'computer'
 ];
 
 // ---------- small helpers ----------
@@ -173,6 +174,12 @@ function email(v, iiscOnly = false) {
   if (s.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) fail(400, 'Please enter a valid email address.');
   if (iiscOnly && !/@iisc\.ac\.in$/.test(s)) fail(400, 'Please enter an IISc email address (ending in @iisc.ac.in).');
   return s;
+}
+// Phone or tablet, or computer. The login page says which (it can spot an iPad that looks like a Mac); the browser's own description is the fallback.
+function deviceOf(request, hint) {
+  if (hint === 'mobile' || hint === 'computer') return hint;
+  const ua = request.headers.get('user-agent') || '';
+  return request.headers.get('sec-ch-ua-mobile') === '?1' || /Mobi|Android|iPhone|iPad|iPod|Tablet|Silk|Kindle/i.test(ua) ? 'mobile' : 'computer';
 }
 // Captains and admins log in with an IISc email (name@iisc.ac.in, or a department address ending in iisc.ac.in).
 const isIiscEmail = (s) => /@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(s);
@@ -845,7 +852,8 @@ async function api(request, env, url, ctx = {}) {
     }
     const token = hex(crypto.getRandomValues(new Uint8Array(32)));
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, confirmed) VALUES (?, ?, ?, 0)').bind(await sha256(token), user.id, Date.now() + SESSION_DAYS * 86400000),
+      env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, confirmed, device, created_at) VALUES (?, ?, ?, 0, ?, ?)')
+        .bind(await sha256(token), user.id, Date.now() + SESSION_DAYS * 86400000, deviceOf(request, body.device), Date.now()),
       env.DB.prepare('DELETE FROM login_failures WHERE fail_key = ?').bind(keys[0]),
       env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()),
     ]);
@@ -911,6 +919,15 @@ async function api(request, env, url, ctx = {}) {
       env.DB.prepare('DELETE FROM email_codes WHERE token_hash = ?').bind(me.tokenHash),
     ];
     const newPerson = emailChanged && !!me.email;
+    // Captains: one login on a phone or tablet and one on a computer. A newer login on the same kind of device
+    // logs out the older one (logins from before this rule have no device and are logged out too).
+    if (me.role === 'captain' && !me.confirmed) {
+      const dev = (await env.DB.prepare('SELECT device FROM sessions WHERE token_hash = ?').bind(me.tokenHash).first())?.device || 'computer';
+      stmts.push(
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 1 AND (device = ? OR device IS NULL)').bind(me.id, me.tokenHash, dev),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 0 AND COALESCE(created_at, 0) < ?').bind(me.id, me.tokenHash, Date.now() - 15 * 60000),
+      );
+    }
     if (changes.length) stmts.push(env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(me.id, Date.now(), me.id, whoName({ ...me, name }), me.role, me.name ? (newPerson ? 'Changed details (new email)' : 'Changed details') : 'Added details', JSON.stringify(changes)));
     // A new email means a new person on this login: log out everywhere else and drop the old phones' notifications.
