@@ -142,7 +142,7 @@
           return `<li class="item ${cls}"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)}</span>
             <span class="match">${esc(over && !n ? 'Not booked' : matchText(sl.bookings))}</span></div><div class="acts">${right}</div></li>`;
         }).join('')}</ul></section>`).join('');
-      return `<h2>Book a slot</h2><p class="hint">Each slot is a match between two teams. The first two teams to book a slot get it.</p>${notes}${groups || '<p class="empty-note">There are no slots to show yet.</p>'}`;
+      return `<h2>Book a slot</h2>${notes}${groups || '<p class="empty-note">There are no slots to show yet.</p>'}`;
     },
     bind() {
       // Waiting for booking to open: count down, then refresh by itself the moment it opens.
@@ -153,7 +153,7 @@
           if (left <= 0) { clearInterval(timer); timer = null; return refresh(); }
           if (el && left < 24 * 3600000) {
             const sec = Math.ceil(left / 1000), h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, x = sec % 60;
-            el.textContent = `Opens in ${h ? h + 'h ' : ''}${m}m ${String(x).padStart(2, '0')}s. Keep this page open; it will update by itself.`;
+            el.textContent = `Opens in ${h ? h + 'h ' : ''}${m}m ${String(x).padStart(2, '0')}s.`;
           }
         };
         tick(); timer = setInterval(tick, 1000);
@@ -192,7 +192,7 @@
           <div class="acts"><a class="btn primary small" href="${esc(matchUrl(b.date, b.start))}">Squad & match</a>${cancel}</div></li>`;
       }).join('');
       const card = await reminderCard().catch(() => '');
-      return `<h2>My bookings</h2><p class="hint">Your team's upcoming matches. Add your squad (at least ${min} players) before each match starts. You can still change it for a while after the match, and cancel until the cancellation cut-off.</p>
+      return `<h2>My bookings</h2><p class="hint">Your team's upcoming matches. Add your squad (at least ${min} players) before each match starts.</p>
         ${squadBanner(r.bookings, min, now)}${card}<div style="height:16px"></div>
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">You have no upcoming bookings. Go to <a href="#book">Book a slot</a>.</p>'}`;
     },
@@ -288,7 +288,7 @@
           ${depts.length ? `<ul class="dept-list">${depts.map((d) => `<li>${esc(d.name)} <button class="x" type="button" data-act="dept-del" data-id="${d.id}" data-name="${esc(d.name)}" aria-label="Remove ${esc(d.name)}">✕</button></li>`).join('')}</ul>` : '<p class="notice wait" style="margin:12px 0 0">Add the departments first. Captains cannot register players until there is at least one.</p>'}
         </details>` : '';
       return `<h2>Players</h2>
-        <p class="hint">Every registered player. Captains build squads from this list. Each player can play ${L} ${L === 1 ? 'match' : 'matches'} in the current booking cycle${esc(cyc)}; a cancelled booking or a player taken out of a squad frees that match up again.${staff ? '' : ' SR and membership numbers are only visible to admins.'}</p>
+        ${staff ? `<p class="hint">Every registered player. Captains build squads from this list. Each player can play ${L} ${L === 1 ? 'match' : 'matches'} in the current booking cycle${esc(cyc)}; a cancelled booking or a player taken out of a squad frees that match up again.</p>` : ''}
         ${deptBox}
         <div class="toolbar">
           <label class="f grow">Search by name or department<input type="search" data-q value="${esc(playerQ)}" placeholder="Type to filter" autocomplete="off"></label>
