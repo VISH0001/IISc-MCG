@@ -272,7 +272,7 @@
     const box = form.querySelector('[data-code-box]'), btn = form.querySelector('button[type="submit"]');
     const r = await api('/api/me/code', { method: 'POST', body: { email: mail } });
     box.hidden = false; box.dataset.email = mail;
-    box.querySelector('[data-code-note]').innerHTML = `We emailed a 6-digit code to <b>${esc(r.sent_to)}</b>. It works for 10 minutes.`
+    box.querySelector('[data-code-note]').innerHTML = `We emailed a 6-digit code to <b>${esc(r.sent_to)}</b>.`
       + (me.email && mail !== me.email ? ' Changing your email logs you out on all your other devices and turns off phone notifications there.' : '');
     btn.textContent = btn.dataset.done || 'Confirm';
     box.querySelector('input[name="code"]').value = '';
