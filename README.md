@@ -2,6 +2,8 @@
 
 A website to view and manage cricket ground slot bookings.
 
+Live site: https://mcg.iisc.workers.dev/
+
 ## What's here
 
 | File | What it does |
