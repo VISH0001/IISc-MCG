@@ -14,6 +14,7 @@ Live site: https://mcg.iisc.workers.dev/
 | `public/dashboard.html`, `public/dashboard.js` | What each role sees after logging in |
 | `public/match.html`, `public/match.js` | One match: both teams, timings and squads; captains pick squads or cancel here |
 | `public/players.js` | Player registration, name search with suggestions, and the squad picker |
+| `public/import.js`, `public/players-template.xlsx` | The CEO's "Import from Excel": reads an .xlsx or .csv list of players in the browser; the template to fill in |
 | `public/sw.js`, `public/manifest.webmanifest` | Shows reminders on captains' devices; lets the site be added to a phone's Home Screen |
 | `public/lib.js` | Small helpers shared by the pages |
 | `public/styles.css` | Colours, fonts and layout for desktop and mobile |
@@ -35,6 +36,7 @@ Live site: https://mcg.iisc.workers.dev/
 | Ban teams or players, with a reason and an optional end date | Yes | Yes | No | No |
 | Activity log | Yes | Yes | No | No |
 | Create admins, reset their passwords | Yes | No | No | No |
+| Import players from an Excel sheet | Yes | No | No | No |
 | Register players, see all players (without SR / membership numbers) | Yes | Yes | Yes | No |
 | Book slots for own team, cancel (until the cut-off), pick own squad | No | No | Yes | No |
 | Confirm own name, email and mobile on each new login; change own password | Yes | Yes | Yes | No |
@@ -57,6 +59,9 @@ Live site: https://mcg.iisc.workers.dev/
   Officer. Students then give the last 5 digits of their SR No., RAs and postdocs their Gymkhana membership No.,
   and faculty and officers no number. Then name, department (from the admins' list), IISc email and mobile.
   Any captain can then pick the player. The same email, mobile number or SR No. cannot be registered twice.
+- The CEO can import many players at once from an Excel (.xlsx) or .csv sheet (Players > Import from Excel), using
+  `players-template.xlsx`. The site checks every row first and lists problems by row number before anything is added.
+  Rows already registered (same email) are left as they are, so a corrected sheet can be imported again.
 - Captains build a squad by searching names and tapping suggestions (name and department). They cannot type
   a name freely: a player who is not found must be registered first.
 - A squad has 11 to 20 players, due before the match starts, and can be changed until a set number of hours

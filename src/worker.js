@@ -91,9 +91,9 @@ function json(data, status = 200, headers = {}) {
   });
 }
 
-async function readBody(request) {
+async function readBody(request, limit = 50000) {
   const text = await request.text();
-  if (text.length > 50000) fail(413, 'Request too large.');
+  if (text.length > limit) fail(413, 'Request too large.');
   if (!text) return {};
   try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : {}; } catch { fail(400, 'Bad request.'); }
 }
@@ -417,6 +417,21 @@ async function schedule(env, from, days) {
 
 // ---------- players ----------
 const DESIGNATIONS = { student: 'Student', ra: 'RA / Postdoc etc.', faculty: 'Faculty', officer: 'Officer' };
+// Form messages ("Please enter …") reworded for a row of a sheet.
+const importError = (m) => /IISc email/.test(m) ? 'IISc email is missing or does not end in @iisc.ac.in.'
+  : /valid email/.test(m) ? 'Email is missing or not valid.'
+  : /mobile number/.test(m) ? 'Mobile is missing or not a valid 10-digit number.'
+  : /player's name/.test(m) ? (/too long/.test(m) ? 'Name is too long (max 60 characters).' : 'Name is missing.') : m;
+// Designation as people write it in a sheet: "Student", "RA", "Postdoc", "RA / Postdoc etc.", "Faculty", "Officer".
+function designationKey(v) {
+  const t = String(v ?? '').toLowerCase().replace(/[^a-z]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  if (/^post|\b(ra|postdoc|post doc|research associate|project associate)\b/.test(t)) return 'ra';
+  if (/\b(student|students|phd|mtech|m tech|ms|msc|m sc|btech|b tech|ug|pg|scholar)\b/.test(t)) return 'student';
+  if (/\b(faculty|professor|prof)\b/.test(t)) return 'faculty';
+  if (/\bofficer\b/.test(t)) return 'officer';
+  return '';
+}
 async function departmentNames(env) {
   const { results } = await env.DB.prepare('SELECT name FROM departments ORDER BY name COLLATE NOCASE').all();
   return results.map((r) => r.name);
@@ -879,6 +894,85 @@ async function api(request, env, url, ctx = {}) {
     }
     await act(env, me, 'Registered player', `${f.name} · ${DESIGNATIONS[f.designation]} · ${f.department}`);
     return json({ ok: true, player: { id: r.meta.last_row_id, name: f.name, department: f.department } });
+  }
+  // --- import many players at once from a sheet (CEO only). check: true only checks and changes nothing. ---
+  if (path === '/api/players/import' && method === 'POST') {
+    needUser();
+    if (me.role !== 'ceo') fail(403, 'Only the CEO can import players.');
+    const body = await readBody(request, 600000);
+    const rows = Array.isArray(body.rows) ? body.rows : fail(400, 'No rows to import.');
+    if (!rows.length) fail(400, 'The sheet has no players in it.');
+    if (rows.length > 1000) fail(400, 'Please import at most 1000 players at a time.');
+    const check = body.check !== false, addDepts = !!body.add_departments;
+    const [{ results: deptRows }, { results: existing }] = await env.DB.batch([
+      env.DB.prepare('SELECT name FROM departments'),
+      env.DB.prepare('SELECT name, department, email, phone, id_type, id_number FROM players'),
+    ]);
+    const dept = new Map(deptRows.map((d) => [d.name.toLowerCase().replace(/\s+/g, ' ').trim(), d.name]));
+    const taken = { email: new Map(), phone: new Map(), sr: new Map() };
+    const known = new Map(existing.map((p) => [p.email.toLowerCase(), `${p.name} (${p.department})`])); // same email: the same person, already in
+    for (const p of existing) {
+      const who = `${p.name} (${p.department}), already registered`;
+      taken.email.set(p.email.toLowerCase(), who); taken.phone.set(p.phone, who);
+      if (p.id_type === 'sr') taken.sr.set(p.id_number, who);
+    }
+    const newDepts = new Map(), out = [], ready = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i] && typeof rows[i] === 'object' ? rows[i] : {};
+      const line = Number.isInteger(r.line) ? r.line : i + 2; // the row number in the sheet
+      const notes = [];
+      try {
+        const designation = designationKey(r.designation);
+        if (!designation) fail(400, r.designation ? `Designation "${String(r.designation).slice(0, 40)}" is not one of Student, RA / Postdoc etc., Faculty, Officer.` : 'Designation is missing.');
+        let idNumber = String(r.id_number ?? '').trim();
+        if (designation === 'student') {
+          const digits = idNumber.replace(/\D/g, '');
+          if (digits.length > 5 && /\d{5}$/.test(idNumber)) { idNumber = digits.slice(-5); notes.push(`full SR No. given, kept the last 5 digits ${idNumber}`); }
+          else if (/^\d{1,4}$/.test(idNumber)) { const was = idNumber; idNumber = idNumber.padStart(5, '0'); notes.push(`SR No. ${was} read as ${idNumber} (Excel drops leading zeros)`); }
+        }
+        const d0 = String(r.department ?? '').replace(/\s+/g, ' ').trim();
+        let d = dept.get(d0.toLowerCase());
+        if (!d && d0) {
+          if (!addDepts) fail(400, `Department "${d0.slice(0, 80)}" is not in the department list.`);
+          if (d0.length > 80) fail(400, 'Department name is too long.');
+          d = newDepts.get(d0.toLowerCase()) || d0; newDepts.set(d0.toLowerCase(), d);
+        }
+        if (!d) fail(400, 'Department is missing.');
+        const idType = designation === 'student' ? 'sr' : designation === 'ra' ? 'gymkhana' : 'na';
+        if (idType === 'sr' && !/^\d{5}$/.test(idNumber)) fail(400, idNumber ? `SR No. "${idNumber.slice(0, 30)}" should be the last 5 digits.` : 'SR No. is missing (needed for students).');
+        if (idType === 'gymkhana' && !/^[A-Za-z0-9/-]{1,20}$/.test(idNumber)) fail(400, idNumber ? `Membership No. "${idNumber.slice(0, 30)}" can only have letters, digits, / and -.` : 'Gymkhana membership No. is missing (needed for RA / Postdoc).');
+        const f = {
+          name: text(r.name, 60, "the player's name"), department: d, email: email(r.email, true), phone: mobile(r.phone),
+          designation, id_type: idType, id_number: idType === 'na' ? '' : idNumber,
+        };
+        if (known.has(f.email)) { out.push({ line, ok: false, already: true, name: f.name, error: `Already registered as ${known.get(f.email)}.` }); continue; }
+        const clash = taken.email.get(f.email) && ['email', taken.email.get(f.email)] || taken.phone.get(f.phone) && ['mobile number', taken.phone.get(f.phone)]
+          || (idType === 'sr' && taken.sr.get(f.id_number) && ['SR No.', taken.sr.get(f.id_number)]);
+        if (clash) fail(409, `Same ${clash[0]} as ${clash[1]}.`);
+        const here = `row ${line} (${f.name})`;
+        taken.email.set(f.email, here); taken.phone.set(f.phone, here);
+        if (idType === 'sr') taken.sr.set(f.id_number, here);
+        ready.push(f);
+        out.push({ line, ok: true, name: f.name, designation: DESIGNATIONS[designation], department: d, notes });
+      } catch (e) {
+        if (!(e instanceof HttpError)) throw e;
+        out.push({ line, ok: false, name: String(r.name ?? '').trim().slice(0, 60), error: importError(e.message) });
+      }
+    }
+    let added = 0;
+    if (!check && ready.length) {
+      const at = Date.now();
+      const deptStmts = [...newDepts.values()].map((n) => env.DB.prepare('INSERT OR IGNORE INTO departments (name, created_at) VALUES (?, ?)').bind(n, at));
+      const stmts = ready.map((f) => env.DB.prepare(`INSERT OR IGNORE INTO players (name, department, email, phone, designation, id_type, id_number, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, me.id, at));
+      if (deptStmts.length) await env.DB.batch(deptStmts);
+      for (let i = 0; i < stmts.length; i += 100) {
+        const res = await env.DB.batch(stmts.slice(i, i + 100));
+        added += res.reduce((n, x) => n + (x.meta.changes || 0), 0);
+      }
+      await act(env, me, 'Imported players', `${added} added, ${rows.length - added} skipped${newDepts.size ? ` · new departments: ${[...newDepts.values()].join(', ')}` : ''}`);
+    }
+    return json({ checked: check, total: rows.length, ready: ready.length, added, already: out.filter((x) => x.already).length, new_departments: [...newDepts.values()], rows: out });
   }
   if ((m = path.match(/^\/api\/players\/(\d+)$/))) {
     needStaff();

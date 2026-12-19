@@ -323,3 +323,9 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 .picker-box a { color: inherit; font-weight: 700; text-underline-offset: 3px; }
 .checks input[type="radio"] { width: 18px; height: 18px; min-height: 0; padding: 0; }
 .checks.desig label:has(input:checked) { border-color: var(--field); background: var(--soft); }
+.imp-card { margin: 0 0 16px; }
+.tick { display: flex; align-items: center; gap: 10px; font-weight: 600; cursor: pointer; }
+.tick input { width: 20px; height: 20px; min-height: 0; padding: 0; flex: none; }
+.imp-list { border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 14px; background: var(--card); }
+.imp-list summary { cursor: pointer; }
+.imp-list ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; max-height: 320px; overflow-y: auto; overflow-wrap: anywhere; }

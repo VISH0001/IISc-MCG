@@ -293,7 +293,9 @@
         <div class="toolbar">
           <label class="f grow">Search by name or department<input type="search" data-q value="${esc(playerQ)}" placeholder="Type to filter" autocomplete="off"></label>
           <button class="btn primary" type="button" data-act="reg-open">Register a player</button>
+          ${me.role === 'ceo' ? '<button class="btn" type="button" data-act="imp-open">Import from Excel</button>' : ''}
         </div>
+        <div data-imp></div>
         <div data-reg></div>
         <p class="hint" data-shown></p>
         <ul class="list" data-players></ul>`;
@@ -318,12 +320,19 @@
     bind() {
       players.draw();
       panel.oninput = (e) => { if (e.target.matches('[data-q]')) { playerQ = e.target.value; players.draw(); } };
-      panel.onchange = (e) => { if (e.target.name === 'designation') MCG.designationChanged(e.target.form); };
+      panel.onchange = (e) => {
+        if (e.target.name === 'designation') MCG.designationChanged(e.target.form);
+        if (e.target.matches('[data-imp-file]')) importFile(e.target.files[0]);
+        if (e.target.matches('[data-imp-depts]') && imp.rows) importRun(true).catch((x) => toast(x.message, true));
+      };
       panel.onclick = async (e) => {
         const b = e.target.closest('[data-act]');
         if (!b) return;
         const act = b.dataset.act, item = b.closest('[data-pid]'), p = item && players.list.find((x) => String(x.id) === item.dataset.pid);
         if (act === 'reg-open') { try { panel.querySelector('[data-reg]').innerHTML = await MCG.registerForm(); panel.querySelector('[data-reg] input').focus(); } catch (x) { toast(x.message, true); } return; }
+        if (act === 'imp-open') { importCard(); return; }
+        if (act === 'imp-close') { panel.querySelector('[data-imp]').innerHTML = ''; return; }
+        if (act === 'imp-go') return run(b, () => importRun(false));
         if (act === 'reg-close') { b.closest('[data-reg], .p-form').innerHTML = ''; return; }
         if (act === 'dept-del') {
           if (confirm(`Remove ${b.dataset.name} from the list? Players already registered keep it.`)) run(b, async () => { await api(`/api/departments/${b.dataset.id}`, { method: 'DELETE' }); toast('Department removed'); refresh(); });
@@ -350,6 +359,61 @@
       };
     },
   };
+
+  // ---------- CEO: import players from an Excel sheet ----------
+  const imp = { rows: null, file: '' };
+  function importCard() {
+    imp.rows = null;
+    panel.querySelector('[data-imp]').innerHTML = `<div class="card stack-gap imp-card">
+      <h3 style="margin:0">Import players from Excel</h3>
+      <p class="hint" style="margin:0">One player per row, with these columns: <b>Designation</b> (Student, RA / Postdoc etc., Faculty or Officer), <b>SR No. (last 5) / Membership No.</b>, <b>Name</b>, <b>Department</b>, <b>IISc email</b>, <b>Mobile</b>. <a href="/players-template.xlsx" download>Download the template</a>. An .xlsx or .csv file works.</p>
+      <label class="f">Choose the file<input type="file" data-imp-file accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"></label>
+      <label class="tick"><input type="checkbox" data-imp-depts> Also add departments that are not in the list yet</label>
+      <div data-imp-result aria-live="polite"></div>
+      <div class="team-tools"><button class="btn" type="button" data-act="imp-close">Close</button></div>
+    </div>`;
+  }
+  async function importFile(file) {
+    const box = panel.querySelector('[data-imp-result]');
+    imp.rows = null;
+    if (!file) { box.innerHTML = ''; return; }
+    box.innerHTML = '<p class="hint" style="margin:0">Reading the file…</p>';
+    try {
+      const r = await MCG.readPlayers(file);
+      if (!r.rows.length) throw new Error('No players found under the header row.');
+      imp.rows = r.rows; imp.file = file.name + (r.sheet ? ` (sheet "${r.sheet}")` : '');
+      await importRun(true);
+    } catch (x) { box.innerHTML = `<p class="notice bad" style="margin:0">${esc(x.message)}</p>`; }
+  }
+  // check = true: only checks the rows and shows what would happen. false: adds the players.
+  async function importRun(check) {
+    const box = panel.querySelector('[data-imp-result]');
+    const addDepts = panel.querySelector('[data-imp-depts]').checked;
+    if (!check && !confirm(`Add ${imp.ready} players now?${addDepts && imp.newDepts ? ` ${imp.newDepts} new departments will be added to the list too.` : ''}`)) return;
+    const r = await api('/api/players/import', { method: 'POST', body: { rows: imp.rows, check, add_departments: addDepts } });
+    imp.ready = r.ready; imp.newDepts = r.new_departments.length;
+    const bad = r.rows.filter((x) => !x.ok && !x.already), had = r.rows.filter((x) => x.already), noted = r.rows.filter((x) => x.ok && x.notes.length);
+    const problems = bad.length ? `<details class="imp-list" open><summary><b>${bad.length} ${bad.length === 1 ? 'row has a problem' : 'rows have problems'}</b> and will be skipped</summary><ul>${bad.map((x) => `<li><b>Row ${x.line}${x.name ? ` · ${esc(x.name)}` : ''}:</b> ${esc(x.error)}</li>`).join('')}</ul></details>` : '';
+    const notes = noted.length ? `<details class="imp-list"><summary>${noted.length} ${noted.length === 1 ? 'row was' : 'rows were'} adjusted</summary><ul>${noted.map((x) => `<li>Row ${x.line} · ${esc(x.name)}: ${esc(x.notes.join('; '))}</li>`).join('')}</ul></details>` : '';
+    const already = had.length ? `<details class="imp-list"><summary>${had.length} already registered (left as they are)</summary><ul>${had.map((x) => `<li>Row ${x.line} · ${esc(x.error)}</li>`).join('')}</ul></details>` : '';
+    const depts = r.new_departments.length ? `<p class="notice wait" style="margin:0">New departments that will be added: ${esc(r.new_departments.join(', '))}</p>` : '';
+    if (check) {
+      const ok = r.rows.filter((x) => x.ok);
+      box.innerHTML = `<div class="stack-gap">
+        <p class="notice${r.ready || !bad.length ? '' : ' bad'}" style="margin:0">${esc(imp.file)}: ${r.total} ${r.total === 1 ? 'player' : 'players'} found, <b>${r.ready} ready to add</b>${had.length ? `, ${had.length} already registered` : ''}${bad.length ? `, ${bad.length} with problems` : ''}. Nothing has been added yet.</p>
+        ${problems}${notes}${already}${depts}
+        ${ok.length ? `<details class="imp-list"><summary>Ready to add (${ok.length})</summary><ul>${ok.map((x) => `<li>${esc(x.name)} · ${esc(x.designation)} · ${esc(x.department)}</li>`).join('')}</ul></details>` : ''}
+        ${r.ready ? `<button class="btn primary" type="button" data-act="imp-go">Add ${r.ready} ${r.ready === 1 ? 'player' : 'players'}</button>` : ''}
+      </div>`;
+    } else {
+      imp.rows = null;
+      panel.querySelector('[data-imp-file]').value = '';
+      box.innerHTML = `<div class="stack-gap"><p class="notice" style="margin:0"><b>${r.added} ${r.added === 1 ? 'player' : 'players'} added.</b>${had.length ? ` ${had.length} already registered.` : ''}${bad.length ? ` ${bad.length} skipped: fix ${bad.length === 1 ? 'that row' : 'those rows'} in the sheet and import the same file again. Players already added are left as they are.` : ''}</p>${problems}</div>`;
+      players.list = (await api('/api/players')).players;
+      players.draw();
+      toast(`${r.added} players added`);
+    }
+  }
 
   // End date of a ban. Required for players: the ban lifts by itself after it.
   const untilField = (player) => player
