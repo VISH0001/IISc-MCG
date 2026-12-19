@@ -17,13 +17,8 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header class="hd" aria-label="The IISc Main Cricket Ground at sunset">
-    <div class="wrap hd-in">
-      <div class="glass brand">
-        <p class="kicker">Schedule</p>
-        <h1 id="venue">IISc Main Cricket Ground</h1>
-        <p id="addr" class="addr"></p>
-      </div>
+  <header class="match-hd page-hd home-hd" aria-label="The IISc Main Cricket Ground at sunset">
+    <div class="wrap">
       <details class="menu">
         <summary class="glass login-btn">Menu</summary>
         <nav class="menu-list" aria-label="Site">
@@ -32,31 +27,26 @@
           <a href="/login" data-login>Log in</a>
         </nav>
       </details>
-      <div class="glass picker">
-        <div class="strip-nav">
-          <button type="button" class="arrow" id="prev" aria-label="Earlier days">‹</button>
-          <span id="month" aria-live="polite"></span>
-          <button type="button" class="today-btn" id="todayBtn" hidden>Today</button>
-          <button type="button" class="arrow" id="next" aria-label="Later days">›</button>
-        </div>
-        <div class="days" id="days" role="group" aria-label="Choose day"></div>
+      <div class="glass match-card">
+        <p class="kicker">Schedule</p>
+        <h1 id="venue">IISc Main Cricket Ground</h1>
+        <p id="addr" class="match-time"></p>
       </div>
     </div>
   </header>
 
   <main class="wrap">
     <p class="status" id="status" hidden></p>
-    <div class="dayline">
-      <h2 id="dayh"></h2>
-      <p id="summary" class="summary"></p>
-    </div>
     <div class="legend" aria-hidden="true">
       <span><i class="dot open"></i>Open</span>
       <span><i class="dot half"></i>One team in, needs an opponent</span>
       <span><i class="dot booked"></i>Full</span>
       <span><i class="dot over"></i>Over</span>
     </div>
-    <ul class="slots" id="slots"><li class="empty">Loading the schedule…</li></ul>
+    <button type="button" class="btn earlier" id="earlier">Show earlier days</button>
+    <div id="past"></div>
+    <div id="list"><p class="empty-note">Loading the schedule…</p></div>
+    <p class="hint end-note" id="endNote"></p>
   </main>
 
   <script src="lib.js"></script>

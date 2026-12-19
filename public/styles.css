@@ -256,6 +256,20 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 .slot.has-match:hover { filter: brightness(.97); }
 .item.over-due { border-color: var(--red); }
 
+/* Home page: one list of days */
+.home-hd .wrap { min-height: clamp(220px, 24vw, 320px); }
+.earlier { margin: 0 0 8px; }
+.day { scroll-margin-top: 8px; }
+.day + .day, #past + #list .day:first-child { margin-top: 26px; }
+#past .day:first-child { margin-top: 8px; }
+.day-h { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 16px;
+  margin: 0 0 12px; padding: 10px 0 8px; background: var(--bg); border-bottom: 3px solid var(--ink); }
+.day-h h2 { font-size: clamp(24px, 4.6vw, 32px); }
+.day.is-past .day-h { border-bottom-color: var(--line); }
+.day.is-past .day-h h2 { color: var(--mute); }
+.today-tag { display: inline-block; vertical-align: 4px; margin-left: 6px; padding: 2px 10px; border-radius: 999px; background: var(--field); color: #fff; font: 700 14px/1.4 Barlow, sans-serif; }
+.end-note { margin: 24px 0 0; }
+
 /* Rules and Guidelines page */
 .rules { max-width: 820px; }
 .rules-intro { font-size: 17px; margin: 0 0 8px; }

@@ -5,90 +5,96 @@ const VENUE = {
   phone: '', // add a contact number here to show it on the page
 };
 
-// ===== Public schedule: 30 days back and 30 days ahead, opening on today =====
+// ===== Public schedule: one list of days, scrolling down, from today to the end of the booking cycle =====
+// Earlier days (up to 30 days back) open with "Show earlier days".
 {
   const { esc, t12, fmtDay, api, bookingLine, addDays } = MCG;
   const $ = (id) => document.getElementById(id);
-  const BACK = 30, AHEAD = 30;
+  const BACK = 30;
   const fromHash = () => (location.hash.match(/^#d=(\d{4}-\d{2}-\d{2})$/) || [])[1] || null;
-  const state = { date: fromHash(), data: null, placed: false };
-  const strip = $('days');
+  const state = { data: null, past: null, user: undefined, jumped: false };
 
-  function render() {
-    const data = state.data;
-    if (!data) return;
-    const td = data.today;
-    if (!state.date || !data.days.some((d) => d.date === state.date)) state.date = td;
-
-    const per = data.teams_per_slot || 2;
-    strip.innerHTML = data.days.map((d) => {
-      const seats = d.slots.length * per, taken = d.slots.reduce((n, s) => n + s.bookings.length, 0);
-      const f = seats ? taken / seats : 0;
-      const label = fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' });
-      const top = d.date === td ? 'Today' : fmtDay(d.date, { weekday: 'short' });
-      return `<button type="button" data-d="${esc(d.date)}" class="${d.date < td ? 'past' : ''}${d.date === td ? ' is-today' : ''}" aria-pressed="${d.date === state.date}" aria-label="${esc(label)}${d.date === td ? ' (today)' : ''}, ${Math.round(f * 100)}% booked">
-        <small>${esc(top)}</small><b>${MCG.parse(d.date).getDate()}</b><i style="width:${f * 100}%"></i></button>`;
-    }).join('');
-    if (!state.placed) { state.placed = true; showDate(state.date, 'start', false); }
-
-    const day = data.days.find((d) => d.date === state.date);
-    $('dayh').textContent = fmtDay(state.date, { weekday: 'long', day: 'numeric', month: 'long' }) + (state.date === td ? ' · Today' : '');
+  // One day: its heading and its slots.
+  function daySection(d, data) {
+    const td = data.today, per = data.teams_per_slot || 2;
     let open = 0, booked = 0;
-    $('slots').innerHTML = day.slots.map((s) => {
-      const over = state.date < td || (state.date === td && s.start <= data.now);
+    const items = d.slots.map((s) => {
+      const over = d.date < td || (d.date === td && s.start <= data.now);
       const n = s.bookings.length;
       if (n) booked++;
-      const kind = over ? 'over' : n >= per ? 'booked' : n ? 'half' : 'open';
       if (!over && n < per) open++;
+      const kind = over ? 'over' : n >= per ? 'booked' : n ? 'half' : 'open';
       const text = over && !n ? 'Not booked' : MCG.matchText(s.bookings);
-      const link = n ? `/match?date=${encodeURIComponent(state.date)}&start=${encodeURIComponent(s.start)}` : '';
+      const link = n ? `/match?date=${encodeURIComponent(d.date)}&start=${encodeURIComponent(s.start)}` : '';
       return `<li class="slot ${kind}${link ? ' has-match' : ''}">
         <span class="tm">${esc(t12(s.start))} – ${esc(t12(s.end))}</span>
         <span class="lb">${esc(s.label)}</span>
         <span class="st">${esc(text)}</span>${link ? `<span class="more">View squad →</span>
         <a class="cover" href="${esc(link)}" aria-label="View squad: ${esc(text)}, ${esc(t12(s.start))}"></a>` : ''}</li>`;
-    }).join('') || '<li class="empty">No slots on this day.</li>';
-    $('summary').textContent = !day.slots.length ? '' : state.date < td
-      ? `${booked} of ${day.slots.length} slots were booked`
-      : `${open} of ${day.slots.length} slots have space`;
+    }).join('');
+    const summary = !d.slots.length ? 'No slots' : d.date < td ? `${booked} of ${d.slots.length} slots were booked` : `${open} of ${d.slots.length} slots have space`;
+    return `<section class="day${d.date === td ? ' is-today' : ''}${d.date < td ? ' is-past' : ''}" id="d-${esc(d.date)}">
+      <div class="day-h"><h2>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}${d.date === td ? ' <span class="today-tag">Today</span>' : ''}</h2><p class="summary">${esc(summary)}</p></div>
+      ${items ? `<ul class="slots">${items}</ul>` : ''}</section>`;
+  }
+
+  // The last day shown: the end of the booking cycle (or today if there is none),
+  // or later if a team is already booked after that.
+  function lastDay(data) {
+    let end = data.booking.until && data.booking.until > data.today ? data.booking.until : data.today;
+    for (const d of data.days) if (d.date > end && d.slots.some((s) => s.bookings.length)) end = d.date;
+    return end;
+  }
+
+  function render() {
+    const data = state.data;
+    if (!data) return;
+    const end = lastDay(data);
+    const days = data.days.filter((d) => d.date <= end && (d.slots.length || d.date === data.today));
+    $('list').innerHTML = days.map((d) => daySection(d, data)).join('') || '<p class="empty-note">No slots coming up.</p>';
+    const b = data.booking;
+    $('endNote').textContent = b.until && b.until >= data.today
+      ? `The schedule runs to ${fmtDay(b.until, { weekday: 'short', day: 'numeric', month: 'short' })}, the end of the current booking cycle.`
+      : 'Later dates show here once the next booking cycle is set.';
+    if (state.past) renderPast();
     // Logged-in users see the booking cycle in words; visitors only see the countdown while booking is about to open.
-    const waiting = data.booking.state === 'scheduled', line = state.user ? bookingLine(data.booking) : '';
+    const waiting = b.state === 'scheduled', line = state.user ? bookingLine(b) : '';
     $('status').innerHTML = esc(line) + (waiting ? `<span class="countdown${line ? '' : ' alone'}" id="countdown"></span>` : '');
-    $('status').className = 'status ' + data.booking.state;
+    $('status').className = 'status ' + b.state;
     $('status').hidden = !line && !waiting;
     startCountdown();
-    updateNav();
+    jump();
+  }
+  function renderPast() {
+    const days = state.past.days.filter((d) => d.date < state.data.today && d.slots.length);
+    $('past').innerHTML = days.map((d) => daySection(d, state.data)).join('') || '<p class="empty-note">No slots in the last 30 days.</p>';
   }
 
-  // Scroll the strip so a date shows: at the start of the strip, or only as far as needed.
-  function showDate(date, where = 'nearest', smooth = true) {
-    const b = strip.querySelector(`[data-d="${date}"]`);
-    if (!b) return;
-    const left = b.offsetLeft, right = left + b.offsetWidth;
-    let x = strip.scrollLeft;
-    if (where === 'start') x = left;
-    else if (left < x) x = left;
-    else if (right > x + strip.clientWidth) x = right - strip.clientWidth;
-    strip.scrollTo({ left: x, behavior: smooth ? 'smooth' : 'auto' });
-    if (!smooth) updateNav();
+  // A link to a date (#d=2026-12-24) scrolls to it, once.
+  async function jump() {
+    const want = fromHash();
+    if (!want || state.jumped) return;
+    state.jumped = true;
+    if (want < state.data.today && !state.past) await showEarlier(false);
+    const el = document.getElementById('d-' + want);
+    if (el) el.scrollIntoView({ block: 'start' });
   }
 
-  // Month name of the days in view, the arrows, and a Today button when today is out of view or not chosen.
-  function updateNav() {
-    const btns = [...strip.children];
-    if (!btns.length || !state.data) return;
-    const x = strip.scrollLeft, w = strip.clientWidth;
-    const inView = btns.filter((b) => b.offsetLeft + b.offsetWidth / 2 >= x && b.offsetLeft + b.offsetWidth / 2 <= x + w);
-    if (inView.length) {
-      const a = inView[0].dataset.d, z = inView[inView.length - 1].dataset.d;
-      const m = (d, o) => MCG.parse(d).toLocaleDateString('en-IN', o);
-      $('month').textContent = m(a, { month: 'long' }) === m(z, { month: 'long' }) ? m(a, { month: 'long', year: 'numeric' }) : `${m(a, { month: 'short' })} – ${m(z, { month: 'short', year: 'numeric' })}`;
-      const td = state.data.today;
-      $('todayBtn').hidden = state.date === td && inView.some((b) => b.dataset.d === td);
-    }
-    $('prev').disabled = x <= 2;
-    $('next').disabled = x + w >= strip.scrollWidth - 2;
+  async function showEarlier(keepPlace = true) {
+    const btn = $('earlier');
+    btn.disabled = true;
+    try {
+      const today = state.data.today;
+      state.past = await api(`/api/schedule?from=${addDays(today, -BACK)}&days=${BACK}`);
+      const before = document.documentElement.scrollHeight;
+      renderPast();
+      btn.hidden = true;
+      // Keep what was on screen where it was; the earlier days appear above it.
+      if (keepPlace) $('past').scrollIntoView({ block: 'start' });
+      else window.scrollBy(0, document.documentElement.scrollHeight - before);
+    } catch (e) { MCG.toast(e.message, true); btn.disabled = false; }
   }
+  $('earlier').addEventListener('click', () => showEarlier(true));
 
   // Waiting for booking to open: count down every second, then reload the moment it opens.
   let timer = null;
@@ -107,36 +113,20 @@ const VENUE = {
 
   async function load() {
     try {
-      const today = MCG.nowIST().date;
-      state.data = await api(`/api/schedule?from=${addDays(today, -BACK)}&days=${BACK + AHEAD + 1}`);
+      state.data = await api(`/api/schedule?from=${MCG.nowIST().date}&days=62`);
       state.loadedAt = Date.now();
-      render();
+      if (state.user !== undefined) render();
     } catch (e) {
-      $('slots').innerHTML = `<li class="empty">${esc(e.message)}</li>`;
+      $('list').innerHTML = `<p class="empty-note">${esc(e.message)}</p>`;
     }
   }
-
-  function pick(date) {
-    state.date = date;
-    history.replaceState(null, '', date === state.data.today ? location.pathname : `#d=${date}`);
-    render();
-    showDate(date);
-  }
-  strip.addEventListener('click', (e) => { const b = e.target.closest('[data-d]'); if (b) pick(b.dataset.d); });
-  const page = (dir) => strip.scrollBy({ left: dir * strip.clientWidth, behavior: 'smooth' });
-  $('prev').addEventListener('click', () => page(-1));
-  $('next').addEventListener('click', () => page(1));
-  $('todayBtn').addEventListener('click', () => { pick(state.data.today); showDate(state.data.today, 'start'); });
-  let raf = 0;
-  strip.addEventListener('scroll', () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(updateNav); }, { passive: true });
-  addEventListener('resize', () => showDate(state.date, 'nearest', false));
 
   document.title = `${VENUE.name} · Schedule`;
   $('venue').textContent = VENUE.name;
   $('addr').textContent = VENUE.address;
 
-  MCG.initMenu().then((user) => { state.user = user; render(); });
-  load();
+  // Draw once both the schedule and the login check are in, so the booking line does not jump.
+  Promise.all([load(), MCG.initMenu().then((user) => { state.user = user || null; })]).then(render);
   // Keep the page fresh if it stays open (every 5 minutes, only while it is on screen).
   setInterval(() => { if (!document.hidden) load(); }, 5 * 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
