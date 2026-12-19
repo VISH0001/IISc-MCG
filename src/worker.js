@@ -285,9 +285,9 @@ function pushHostAllowed(endpoint, env) {
   if (env.PUSH_TEST_ORIGIN && u.origin === env.PUSH_TEST_ORIGIN) return true; // local testing only
   return u.protocol === 'https:' && /(^|\.)(googleapis\.com|mozilla\.com|push\.apple\.com|notify\.windows\.com|mozaws\.net)$/.test(u.hostname);
 }
-async function sendPush(env, sub, message) {
-  const keys = await vapidKeys(env);
-  const site = (await env.DB.prepare(`SELECT val FROM settings WHERE name = 'site_origin'`).first())?.val || 'https://mcg.iisc.workers.dev';
+async function sendPush(env, sub, message, run = null) {
+  const keys = run ? run.keys : await vapidKeys(env);
+  const site = run ? run.site : (await env.DB.prepare(`SELECT val FROM settings WHERE name = 'site_origin'`).first())?.val || 'https://mcg.iisc.workers.dev';
   try {
     const res = await fetch(sub.endpoint, {
       method: 'POST',
@@ -321,9 +321,9 @@ function emailMessage(env, to, subject, body) {
     wrap(b64e(enc.encode(body))),
   ].join('\r\n');
 }
-async function sendEmail(env, to, subject, body) {
+// One connection to the mail server, used for several emails in a row.
+async function smtpSession(env) {
   if (!emailReady(env)) throw new Error('Email is not set up.');
-  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to)) throw new Error('Bad email address.');
   const host = env.SMTP_HOST || 'smtp.gmail.com', port = Number(env.SMTP_PORT) || 465;
   const socket = connect({ hostname: host, port }, { secureTransport: env.SMTP_TLS === 'off' ? 'off' : 'on' });
   const reader = socket.readable.getReader(), writer = socket.writable.getWriter(), dec = new TextDecoder();
@@ -339,24 +339,37 @@ async function sendEmail(env, to, subject, body) {
       buf += dec.decode(value, { stream: true });
     }
   };
-  const step = async (line, ok, what) => {
+  const timed = (p) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('The mail server took too long to answer.')), 20000))]);
+  const step = (line, ok, what) => timed((async () => {
     if (line !== null) await writer.write(enc.encode(line + '\r\n'));
     const r = await reply();
-    if (!ok.includes(r.code)) throw new Error(`${what} (${r.text.replace(/\s+/g, ' ').slice(0, 160)})`);
-  };
-  const work = (async () => {
+    if (!ok.includes(r.code)) throw Object.assign(new Error(`${what} (${r.text.replace(/\s+/g, ' ').slice(0, 160)})`), { smtp: r.code });
+  })());
+  const close = () => { try { writer.write(enc.encode('QUIT\r\n')).catch(() => {}); } catch {} try { socket.close(); } catch {} };
+  try {
     await step(null, [220], 'The mail server did not answer');
     await step('EHLO mcg.iisc.workers.dev', [250], 'The mail server refused the greeting');
     await step('AUTH PLAIN ' + b64e(enc.encode(`\0${env.SMTP_USER}\0${env.SMTP_PASS}`)), [235], 'The email login was refused: check SMTP_USER and the app password in SMTP_PASS');
-    await step(`MAIL FROM:<${String(env.SMTP_USER).trim()}>`, [250], 'The sender was refused');
-    await step(`RCPT TO:<${to}>`, [250, 251], 'The recipient was refused');
-    await step('DATA', [354], 'The mail server refused the message');
-    await step(emailMessage(env, to, subject, body) + '\r\n.', [250], 'The mail server refused the message');
-    try { await writer.write(enc.encode('QUIT\r\n')); } catch {}
-  })();
-  try {
-    await Promise.race([work, new Promise((_, no) => setTimeout(() => no(new Error('The mail server took too long to answer.')), 20000))]);
-  } finally { try { socket.close(); } catch {} }
+  } catch (e) { close(); throw e; }
+  return {
+    async send(to, subject, body) {
+      if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to)) throw new Error('Bad email address.');
+      try {
+        await step(`MAIL FROM:<${String(env.SMTP_USER).trim()}>`, [250], 'The sender was refused');
+        await step(`RCPT TO:<${to}>`, [250, 251], 'The recipient was refused');
+        await step('DATA', [354], 'The mail server refused the message');
+        await step(emailMessage(env, to, subject, body) + '\r\n.', [250], 'The mail server refused the message');
+      } catch (e) {
+        if (e.smtp) { try { await step('RSET', [250], 'Reset refused'); } catch { this.broken = true; } } else this.broken = true;
+        throw e;
+      }
+    },
+    close,
+  };
+}
+async function sendEmail(env, to, subject, body) {
+  const m = await smtpSession(env);
+  try { await m.send(to, subject, body); } finally { m.close(); }
 }
 async function noteEmail(env, ok, error = '') {
   const key = ok ? 'email_last_ok' : 'email_last_error';
@@ -374,46 +387,67 @@ async function queueAlert(env, userId, a) {
   await env.DB.prepare('INSERT INTO outbox (user_id, title, body, url, tag, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(userId, a.title.slice(0, 140), a.body.slice(0, 1500), a.url || '/', a.tag || '', Date.now()).run();
 }
+const idList = (ids) => ids.map(() => '?').join(',');
 async function deliverAlerts(env, budget = 30) {
   const now = Date.now();
-  const { results } = await env.DB.prepare(`SELECT * FROM outbox WHERE done_at IS NULL AND tries < 4 AND created_at > ?
-      AND (claimed_at IS NULL OR claimed_at < ?) ORDER BY id LIMIT 40`).bind(now - 3 * 86400000, now - 120000).all();
-  const origin = results.length ? await siteOrigin(env) : '';
-  let used = 0;
-  for (const a of results) {
-    if (used >= budget) break;
-    const claim = await env.DB.prepare('UPDATE outbox SET claimed_at = ?, tries = tries + 1 WHERE id = ? AND done_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?)')
-      .bind(now, a.id, now - 120000).run();
-    if (!claim.meta.changes) continue; // another run is sending this one
-    const u = await env.DB.prepare('SELECT id, name, email, email_alerts FROM users WHERE id = ?').bind(a.user_id).first();
+  // Take up to 40 waiting alerts in one step, so two runs never send the same one.
+  const { results: rows } = await env.DB.prepare(`UPDATE outbox SET claimed_at = ?1, tries = tries + 1
+      WHERE id IN (SELECT id FROM outbox WHERE done_at IS NULL AND tries < 4 AND created_at > ?2 AND (claimed_at IS NULL OR claimed_at < ?3) ORDER BY id LIMIT 40)
+      RETURNING id, user_id, title, body, url, tag, push_done, email_done`).bind(now, now - 3 * 86400000, now - 120000).all();
+  if (!rows.length) return 0;
+  rows.sort((x, y) => x.id - y.id);
+  const uids = [...new Set(rows.map((r) => r.user_id))];
+  const [{ results: users }, { results: subs }] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, name, email, email_alerts FROM users WHERE id IN (${idList(uids)})`).bind(...uids),
+    env.DB.prepare(`SELECT * FROM push_subs WHERE user_id IN (${idList(uids)})`).bind(...uids),
+  ]);
+  const userBy = new Map(users.map((u) => [u.id, u])), run = { keys: await vapidKeys(env), site: await siteOrigin(env) };
+  let used = 0, mailer = null, mailError = '', connectError = '', mailOk = false;
+  const done = [], later = [], partial = [];
+  for (const a of rows) {
+    const u = userBy.get(a.user_id);
+    if (!u) { done.push(a.id); continue; }
+    if (used >= budget) { later.push(a.id); continue; }
     let pushDone = a.push_done, emailDone = a.email_done, error = '';
-    if (!u) { await env.DB.prepare('UPDATE outbox SET done_at = ? WHERE id = ?').bind(now, a.id).run(); continue; }
     if (!pushDone) {
-      const { results: subs } = await env.DB.prepare('SELECT * FROM push_subs WHERE user_id = ? LIMIT 5').bind(u.id).all();
+      const mine = subs.filter((x) => x.user_id === u.id).slice(0, 5);
       let ok = 0;
-      for (const sub of subs) { ok += (await sendPush(env, sub, { title: a.title, body: a.body, url: a.url, tag: a.tag || `a${a.id}` })) ? 1 : 0; used++; }
-      pushDone = ok || !subs.length ? 1 : 0;
+      for (const sub of mine) { ok += (await sendPush(env, sub, { title: a.title, body: a.body, url: a.url, tag: a.tag || `a${a.id}` }, run)) ? 1 : 0; used++; }
+      pushDone = ok || !mine.length ? 1 : 0;
       if (!pushDone) error = 'The phone notification could not be delivered.';
     }
     if (!emailDone) {
       if (!emailReady(env) || !u.email || u.email_alerts === 0) emailDone = 1;
+      else if (connectError) error = connectError; // could not connect to the mail server this run: try again next run
       else {
         used++;
         try {
+          if (!mailer || mailer.broken) {
+            if (mailer) mailer.close();
+            mailer = null;
+            try { mailer = await smtpSession(env); } catch (e) { connectError = String(e.message || e); throw e; }
+          }
           const hi = u.name ? `Hi ${u.name.split(' ')[0]},\n\n` : '';
-          await sendEmail(env, u.email, a.title, `${hi}${a.body}\n\nOpen: ${origin}${a.url}\n\n— IISc Main Cricket Ground booking site\nYou get these emails as a team captain. To stop them, turn off email alerts under Account on the site.`);
-          emailDone = 1; await noteEmail(env, true);
-        } catch (e) { error = String(e.message || e); await noteEmail(env, false, error); }
+          await mailer.send(u.email, a.title, `${hi}${a.body}\n\nOpen: ${run.site}${a.url}\n\n— IISc Main Cricket Ground booking site`);
+          emailDone = 1; mailOk = true;
+        } catch (e) { error = mailError = String(e.message || e); if (mailer && mailer.broken) { mailer.close(); mailer = null; } }
       }
     }
-    await env.DB.prepare('UPDATE outbox SET push_done = ?, email_done = ?, done_at = ?, claimed_at = NULL, error = ? WHERE id = ?')
-      .bind(pushDone, emailDone, pushDone && emailDone ? Date.now() : null, error || null, a.id).run();
+    if (pushDone && emailDone) done.push(a.id); else partial.push({ id: a.id, pushDone, emailDone, error });
   }
+  if (mailer) mailer.close();
+  const stmts = [];
+  for (let i = 0; i < done.length; i += 90) { const part = done.slice(i, i + 90); stmts.push(env.DB.prepare(`UPDATE outbox SET push_done = 1, email_done = 1, done_at = ?, claimed_at = NULL, error = NULL WHERE id IN (${idList(part)})`).bind(Date.now(), ...part)); }
+  for (let i = 0; i < later.length; i += 90) { const part = later.slice(i, i + 90); stmts.push(env.DB.prepare(`UPDATE outbox SET claimed_at = NULL, tries = tries - 1 WHERE id IN (${idList(part)})`).bind(...part)); }
+  for (const x of partial) stmts.push(env.DB.prepare('UPDATE outbox SET push_done = ?, email_done = ?, claimed_at = NULL, error = ? WHERE id = ?').bind(x.pushDone, x.emailDone, x.error || null, x.id));
+  if (stmts.length) await env.DB.batch(stmts);
+  if (mailOk) await noteEmail(env, true);
+  if (mailError) await noteEmail(env, false, mailError);
   return used;
 }
 // For a request: send in the background after the reply, so nobody waits for email.
 function sendSoon(env, ctx) {
-  const p = deliverAlerts(env, 12).catch((e) => console.error('alerts failed', e));
+  const p = deliverAlerts(env, 35).catch((e) => console.error('alerts failed', e));
   if (ctx && ctx.waitUntil) ctx.waitUntil(p);
 }
 
@@ -496,19 +530,21 @@ async function bookingAlerts(env, me, kind, b) {
   if (other && other.captain_id) await queueAlert(env, other.captain_id, staff
     ? { title: `${b.team} was removed from your match`, body: `An admin removed ${b.team}. Your match on ${when} is waiting for an opponent again.`, url }
     : { title: `${b.team} cancelled your match`, body: `Your match on ${when} is waiting for an opponent again.`, url });
-  // A place opened up: tell captains who can still book in this cycle (not banned, under their limit, not already in this slot).
-  const start = matchStart(b.date, b.start_time);
-  if (s.state !== 'open' || !inCycle(b.date, s) || start - Date.now() < HOUR) return;
+  // A place opened up: tell captains who can still book in this cycle (not banned, under their limit, not already
+  // in this slot) and who have booked a slot in the last 4 weeks. Sent straight away.
+  if (s.state !== 'open' || !inCycle(b.date, s) || matchStart(b.date, b.start_time) <= Date.now()) return;
   const r = cycleRange(s), today = istNow().date;
-  const { results: caps } = await env.DB.prepare(`SELECT u.id FROM users u WHERE u.role = 'captain'
-      AND (SELECT COUNT(*) FROM bookings x WHERE x.captain_id = u.id AND x.date BETWEEN ? AND ?) < ?
-      AND NOT EXISTS (SELECT 1 FROM bookings y WHERE y.date = ? AND y.start_time = ? AND y.captain_id = u.id)
-      AND NOT EXISTS (SELECT 1 FROM bans z WHERE z.user_id = u.id AND (z.until IS NULL OR z.until >= ?))
-      AND u.id != ? LIMIT 100`).bind(r.from, r.to, s.per_team, b.date, b.start_time, today, b.captain_id || 0).all();
   const alert = other
     ? { title: `Place free: play ${other.team}`, body: `A place opened on ${when} against ${other.team}. Book it on the site before someone else does.`, url: '/dashboard#book' }
     : { title: `Slot free: ${nice(b.date)}, ${t12(b.start_time)}`, body: `The slot on ${when} is free again. Book it on the site before someone else does.`, url: '/dashboard#book' };
-  for (const c of caps) await queueAlert(env, c.id, { ...alert, tag: `f${b.date}${b.start_time}` });
+  await env.DB.prepare(`INSERT INTO outbox (user_id, title, body, url, tag, created_at)
+    SELECT u.id, ?, ?, ?, ?, ? FROM users u WHERE u.role = 'captain' AND u.id != ?
+      AND (SELECT COUNT(*) FROM bookings x WHERE x.captain_id = u.id AND x.date BETWEEN ? AND ?) < ?
+      AND NOT EXISTS (SELECT 1 FROM bookings y WHERE y.date = ? AND y.start_time = ? AND y.captain_id = u.id)
+      AND NOT EXISTS (SELECT 1 FROM bans z WHERE z.user_id = u.id AND (z.until IS NULL OR z.until >= ?))
+      AND EXISTS (SELECT 1 FROM booking_history h WHERE h.captain_id = u.id AND h.action IN ('Booked', 'Added by admin') AND h.at >= ?)
+    LIMIT 200`).bind(alert.title, alert.body, alert.url, `f${b.date}${b.start_time}`, Date.now(), b.captain_id || 0,
+      r.from, r.to, s.per_team, b.date, b.start_time, today, Date.now() - 28 * 86400000).run();
 }
 
 // ---------- database setup ----------
