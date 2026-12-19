@@ -113,7 +113,7 @@ const VENUE = {
   strip.addEventListener('scroll', () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(updateNav); }, { passive: true });
   addEventListener('resize', () => showDate(state.date, 'nearest', false));
 
-  document.title = `${VENUE.name} · Slot schedule`;
+  document.title = `${VENUE.name} · Schedule`;
   $('venue').textContent = VENUE.name;
   $('fvenue').textContent = VENUE.name;
   $('addr').textContent = VENUE.address;

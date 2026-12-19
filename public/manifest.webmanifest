@@ -1,7 +1,7 @@
 {
   "name": "IISc Main Cricket Ground",
   "short_name": "IISc MCG",
-  "description": "Slot schedule, bookings and squads for the IISc Main Cricket Ground.",
+  "description": "Schedule, bookings and squads for the IISc Main Cricket Ground.",
   "start_url": "/dashboard",
   "scope": "/",
   "display": "standalone",
