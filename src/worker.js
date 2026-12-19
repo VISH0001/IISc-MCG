@@ -3,7 +3,7 @@
 // Every other address is served from the files in /public.
 
 const IST_OFFSET_MS = 330 * 60 * 1000; // India Standard Time, UTC+05:30 (no daylight saving)
-const SESSION_DAYS = 14;
+const SESSION_DAYS = 30; // you stay logged in while you use the site at least once a month
 const PBKDF2_ITERATIONS = 100000;
 const COOKIE = 'mcg_sid';
 const MAX_FAILS_PER_USER = 5; // failed logins allowed per username in 15 minutes
@@ -124,10 +124,18 @@ const cookieHeader = (value, maxAge) =>
 async function currentUser(env, request) {
   const token = getCookie(request, COOKIE);
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
+  const tokenHash = await sha256(token);
   const row = await env.DB.prepare(
-    `SELECT u.id, u.username, u.role, u.team, u.phone FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > ?`).bind(await sha256(token), Date.now()).first();
-  return row || null;
+    `SELECT u.id, u.username, u.role, u.team, u.phone, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ? AND s.expires_at > ?`).bind(tokenHash, Date.now()).first();
+  if (!row) return null;
+  // Keep active users logged in: push the expiry forward, at most once a day.
+  const full = SESSION_DAYS * 86400000;
+  if (row.expires_at - Date.now() < full - 86400000) {
+    await env.DB.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').bind(Date.now() + full, tokenHash).run();
+    row.renewCookie = cookieHeader(token, SESSION_DAYS * 86400);
+  }
+  return row;
 }
 const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, team: u.team || '', phone: u.phone || '' });
 const isStaff = (u) => u && (u.role === 'ceo' || u.role === 'admin');
@@ -188,7 +196,7 @@ async function schedule(env, from, days) {
 }
 
 // ---------- the API ----------
-async function api(request, env, url) {
+async function api(request, env, url, ctx = {}) {
   const method = request.method;
   const path = url.pathname.replace(/\/+$/, '');
   // Requests that change something must come from this site's own pages.
@@ -196,6 +204,7 @@ async function api(request, env, url) {
 
   const ready = await ensureDatabase(env);
   const me = await currentUser(env, request);
+  if (me && me.renewCookie) ctx.renewCookie = me.renewCookie;
   const needUser = () => me || fail(401, 'Please log in.');
   const needStaff = () => (isStaff(needUser()) ? me : fail(403, 'Only admins can do this.'));
   const now = istNow();
@@ -274,22 +283,36 @@ async function api(request, env, url) {
   if (path === '/api/settings' && method === 'PUT') {
     needStaff();
     const body = await readBody(request);
-    let openAt;
-    if (body.mode === 'now') openAt = String(Date.now());
-    else if (body.mode === 'later') {
-      if (typeof body.open_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.open_at)) fail(400, 'Please pick the date and time booking opens.');
-      openAt = String(Date.parse(body.open_at + ':00Z') - IST_OFFSET_MS);
-    } else if (body.mode === 'closed') openAt = '';
-    else if (body.mode === 'keep') openAt = null;
-    else fail(400, 'Please choose when booking opens.');
-    if (!isDate(body.until)) fail(400, 'Please pick the last date that can be booked.');
-    const perTeam = Number(body.per_team);
-    if (!Number.isInteger(perTeam) || perTeam < 1 || perTeam > 50) fail(400, 'Slots per team must be a whole number from 1 to 50.');
-    const stmts = [
-      env.DB.prepare('INSERT OR REPLACE INTO settings (name, val) VALUES (?, ?)').bind('until', body.until),
-      env.DB.prepare('INSERT OR REPLACE INTO settings (name, val) VALUES (?, ?)').bind('per_team', String(perTeam)),
-    ];
-    if (openAt !== null) stmts.push(env.DB.prepare('INSERT OR REPLACE INTO settings (name, val) VALUES (?, ?)').bind('open_at', openAt));
+    const current = await getSettings(env);
+    const put = (name, val) => env.DB.prepare('INSERT OR REPLACE INTO settings (name, val) VALUES (?, ?)').bind(name, val);
+    const stmts = [];
+    // Start now, schedule, stop, or keep the current state and only change the limits.
+    if (body.mode === 'now' || body.mode === 'later') {
+      if (!isDate(body.until)) fail(400, 'Please pick the last date teams can book.');
+      if (body.until < now.date) fail(400, 'The last bookable date cannot be in the past.');
+      let openAt = Date.now();
+      if (body.mode === 'later') {
+        if (typeof body.open_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.open_at)) fail(400, 'Please pick the date and time booking opens.');
+        openAt = Date.parse(body.open_at + ':00Z') - IST_OFFSET_MS;
+        if (!(openAt > Date.now())) fail(400, 'The opening time must be in the future.');
+        if (body.until < body.open_at.slice(0, 10)) fail(400, 'The last bookable date must be on or after the day booking opens.');
+      }
+      stmts.push(put('open_at', String(openAt)), put('until', body.until));
+    } else if (body.mode === 'closed') {
+      stmts.push(put('open_at', ''));
+    } else if (body.mode === 'keep') {
+      if (body.until !== undefined) {
+        if (!isDate(body.until)) fail(400, 'Please pick the last date teams can book.');
+        if (body.until < now.date) fail(400, 'The last bookable date cannot be in the past.');
+        stmts.push(put('until', body.until));
+      }
+    } else fail(400, 'Please choose what to do with booking.');
+    if (body.per_team !== undefined) {
+      const perTeam = Number(body.per_team);
+      if (!Number.isInteger(perTeam) || perTeam < 1 || perTeam > 50) fail(400, 'Slots per team must be a whole number from 1 to 50.');
+      stmts.push(put('per_team', String(perTeam)));
+    }
+    if (!stmts.length) return json(current);
     await env.DB.batch(stmts);
     return json(await getSettings(env));
   }
@@ -486,7 +509,10 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     try {
-      return await api(request, env, url);
+      const ctx = {};
+      const res = await api(request, env, url, ctx);
+      if (ctx.renewCookie && !/^\/api\/(login|logout)/.test(url.pathname)) res.headers.append('set-cookie', ctx.renewCookie);
+      return res;
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message, ...(e.extra || {}) }, e.status);
       console.error(e);

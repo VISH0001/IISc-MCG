@@ -66,6 +66,7 @@ const VENUE = {
   // Someone already logged in gets a shortcut to their dashboard.
   api('/api/me').then((r) => { if (r.user) { $('loginBtn').textContent = 'Dashboard'; $('loginBtn').href = '/dashboard'; } }).catch(() => {});
   load();
-  // Keep the page fresh if it stays open.
-  setInterval(() => { if (!document.hidden) load(); }, 60000);
+  // Keep the page fresh if it stays open (every 5 minutes, only while it is on screen).
+  setInterval(() => { if (!document.hidden) load(); }, 5 * 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 }

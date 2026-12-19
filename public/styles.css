@@ -187,3 +187,9 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 .radios label.f { display: grid; font-weight: 600; }
 .stack-gap > * + * { margin-top: 14px; }
 .empty-note { padding: 18px; border: 2px dashed var(--line); border-radius: 14px; text-align: center; color: var(--mute); }
+.status-card { display: grid; gap: 4px; padding: 16px 18px; margin: 0 0 16px; border-radius: 16px; background: var(--soft); border-inline-start: 6px solid var(--ok); }
+.status-card.wait { border-color: #d4a017; }
+.status-card.bad { border-color: var(--red); }
+.status-card .state-word { font: 700 30px/1.1 "Barlow Condensed", Barlow, sans-serif; }
+.win-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; margin: 0 0 16px; }
+.win-form { margin-bottom: 16px; }

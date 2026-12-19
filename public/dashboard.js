@@ -246,37 +246,78 @@
   };
 
   // ---------- staff: booking window ----------
+  let win = null;
   const bookingWindow = {
     async load() {
-      const s = await api('/api/settings');
+      const s = win = await api('/api/settings');
       const n = nowIST();
-      const until = s.until || addDays(n.date, 13);
+      const until = s.until && s.until >= n.date ? s.until : addDays(n.date, 13);
       const later = s.state === 'scheduled' ? toLocalInput(s.open_at) : `${addDays(n.date, 1)}T09:00`;
+      const word = { open: 'Open', scheduled: 'Scheduled', closed: 'Stopped', ended: 'Ended' }[s.state];
+      const cls = { open: '', scheduled: 'wait', closed: 'bad', ended: 'bad' }[s.state];
+      const longDay = (d) => fmtDay(d, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
       return `<h2>Booking window</h2>
-        <p class="notice ${s.state === 'open' ? '' : 'wait'}">Now: ${esc(bookingLine(s))}${s.state === 'open' || s.state === 'scheduled' ? ` Each team can have ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'}.` : ''}</p>
-        <form class="card stack-gap" data-form="window" style="max-width:640px" novalidate>
-          <div><h3 style="margin:0 0 8px">When does booking open?</h3>
-          <div class="radios">
-            <label><input type="radio" name="mode" value="keep" checked>Keep as it is</label>
-            <label><input type="radio" name="mode" value="now">Open booking now</label>
-            <label><input type="radio" name="mode" value="later">Open booking at a set date and time</label>
-            <label class="f" style="margin-left:30px">Opens at (India time)<input name="open_at" type="datetime-local" value="${esc(later)}"></label>
-            <label><input type="radio" name="mode" value="closed">Close booking</label>
-          </div></div>
+        <div class="status-card ${cls}">
+          <span class="state-word">Booking is ${word.toLowerCase()}</span>
+          <span>${s.state === 'open' ? `Captains can book dates up to ${esc(longDay(s.until))}.`
+            : s.state === 'scheduled' ? `Opens on ${esc(fmtMoment(s.open_at))}${s.until ? `, for dates up to ${esc(longDay(s.until))}` : ''}. Captains cannot book until then.`
+            : s.state === 'ended' ? 'The last bookable date has passed. Captains cannot book.'
+            : 'Captains cannot book right now.'}</span>
+          <span>Each team can hold ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'} at a time.</span>
+        </div>
+        <div class="win-actions">
+          <button class="btn primary" type="button" data-act="show" data-target="start"${s.state === 'open' ? ' disabled' : ''}>Start booking now</button>
+          <button class="btn danger" type="button" data-act="stop"${s.state === 'closed' ? ' disabled' : ''}>Stop booking</button>
+          <button class="btn" type="button" data-act="show" data-target="schedule">Schedule booking</button>
+        </div>
+        <form class="card stack-gap win-form" data-form="start" hidden novalidate>
+          <h3 style="margin:0">Start booking now</h3>
+          <p class="hint" style="margin:0">Captains can book straight away.</p>
           <label class="f">Teams can book dates up to and including<input name="until" type="date" min="${esc(n.date)}" value="${esc(until)}" required></label>
-          <label class="f">Slots per team (upcoming bookings each team can hold at once)<input name="per_team" type="number" min="1" max="50" step="1" value="${s.per_team}" required></label>
-          <button class="btn primary" type="submit">Save</button>
+          <button class="btn primary" type="submit">Start booking now</button>
+        </form>
+        <form class="card stack-gap win-form" data-form="schedule" hidden novalidate>
+          <h3 style="margin:0">Schedule booking</h3>
+          ${s.state === 'open' ? '<p class="notice wait" style="margin:0">Booking is open right now. Scheduling stops it straight away, and it opens again at the time you pick.</p>' : ''}
+          <label class="f">Booking opens at (India time)<input name="open_at" type="datetime-local" value="${esc(later)}" required></label>
+          <label class="f">Teams can book dates up to and including<input name="until" type="date" min="${esc(n.date)}" value="${esc(until)}" required></label>
+          <button class="btn primary" type="submit">Schedule booking</button>
+        </form>
+        <form class="card stack-gap" data-form="limits" novalidate>
+          <h3 style="margin:0">Limits</h3>
+          <p class="hint" style="margin:0">Change these any time, including while booking is open. Lowering the number does not cancel bookings teams already have.</p>
+          <div class="grid-form">
+            <label class="f">Slots per team (upcoming bookings each team can hold)<input name="per_team" type="number" min="1" max="50" step="1" value="${s.per_team}" required></label>
+            <label class="f">Teams can book dates up to and including<input name="until" type="date" min="${esc(n.date)}" value="${esc(until)}" required></label>
+          </div>
+          <button class="btn primary" type="submit">Save limits</button>
         </form>`;
     },
     bind() {
-      panel.onchange = (e) => { if (e.target.name === 'open_at') panel.querySelector('input[value="later"]').checked = true; };
+      const put = (body, msg) => api('/api/settings', { method: 'PUT', body }).then(() => { toast(msg); refresh(); });
+      panel.onclick = (e) => {
+        const show = e.target.closest('[data-act="show"]');
+        if (show) {
+          panel.querySelectorAll('.win-form').forEach((f) => (f.hidden = f.dataset.form !== show.dataset.target || !f.hidden));
+          const f = panel.querySelector(`.win-form[data-form="${show.dataset.target}"]`);
+          if (!f.hidden) f.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
+        const stop = e.target.closest('[data-act="stop"]');
+        if (stop && confirm('Stop booking now? Captains will not be able to book until you start or schedule booking again. Bookings already made stay as they are.')) {
+          run(stop, () => put({ mode: 'closed' }, 'Booking stopped'));
+        }
+      };
       panel.onsubmit = (e) => {
         e.preventDefault();
-        const f = fields(e.target);
-        run(e.target.querySelector('button'), async () => {
-          await api('/api/settings', { method: 'PUT', body: { mode: f.mode, open_at: f.open_at, until: f.until, per_team: Number(f.per_team) } });
-          toast('Booking window saved'); refresh();
-        });
+        const form = e.target, f = fields(form), btn = form.querySelector('button[type="submit"]');
+        if (form.dataset.form === 'start') return run(btn, () => put({ mode: 'now', until: f.until }, 'Booking is open'));
+        if (form.dataset.form === 'schedule') {
+          if (!f.open_at) return toast('Please pick when booking opens.', true);
+          if (win && win.state === 'open' && !confirm('Booking is open right now. Scheduling stops it straight away until the time you picked. Continue?')) return;
+          return run(btn, () => put({ mode: 'later', open_at: f.open_at, until: f.until }, 'Booking scheduled'));
+        }
+        if (form.dataset.form === 'limits') return run(btn, () => put({ mode: 'keep', per_team: Number(f.per_team), until: f.until }, 'Limits saved'));
       };
     },
   };
