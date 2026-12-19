@@ -49,9 +49,7 @@ const VENUE = {
     const days = data.days.filter((d) => d.date <= end && (d.slots.length || d.date === data.today));
     $('list').innerHTML = days.map((d) => daySection(d, data)).join('') || '<p class="empty-note">No slots coming up.</p>';
     const b = data.booking;
-    $('endNote').textContent = b.until && b.until >= data.today
-      ? `The schedule runs to ${fmtDay(b.until, { weekday: 'short', day: 'numeric', month: 'short' })}, the end of the current booking cycle.`
-      : 'Later dates show here once the next booking cycle is set.';
+    $('endNote').textContent = b.until && b.until >= data.today ? '' : 'Later dates show here once the next booking cycle is set.';
     if (state.past) renderPast();
     // Logged-in users see the booking cycle in words; visitors only see the countdown while booking is about to open.
     const waiting = b.state === 'scheduled', line = state.user ? bookingLine(b) : '';
