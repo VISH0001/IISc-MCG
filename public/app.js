@@ -1,25 +1,18 @@
 // ===== Settings: change these to match your ground =====
 const VENUE = {
-  name: 'Greenfield Cricket Ground',
-  address: 'Ring Road, near the city stadium',
-  phone: '+91 90000 00000',
+  name: 'IISc Main Cricket Ground',
+  address: 'Indian Institute of Science, Bengaluru',
+  phone: '', // add a contact number here to show it on the page
 };
 
+// One ground. These slot times are samples until the real ones are set.
+// Prices are optional: add price and weekendPrice to a slot to show them.
 const GROUNDS = [
   { id: 'main', name: 'Main ground', slots: [
-    { id: 's1', label: 'Morning', start: '06:00', end: '09:00', price: 2500, weekendPrice: 3000 },
-    { id: 's2', label: 'Late morning', start: '09:00', end: '12:00', price: 2000, weekendPrice: 2500 },
-    { id: 's3', label: 'Afternoon', start: '13:00', end: '16:00', price: 2000, weekendPrice: 2500 },
-    { id: 's4', label: 'Evening', start: '16:00', end: '19:00', price: 3000, weekendPrice: 3500 },
-    { id: 's5', label: 'Night, floodlit', start: '19:00', end: '22:00', price: 4000, weekendPrice: 5000 },
-  ] },
-  { id: 'box', name: 'Box cricket turf', slots: [
-    { id: 'b1', label: 'Early', start: '06:00', end: '08:00', price: 1000, weekendPrice: 1200 },
-    { id: 'b2', label: 'Morning', start: '08:00', end: '10:00', price: 1000, weekendPrice: 1200 },
-    { id: 'b3', label: 'Evening', start: '16:00', end: '18:00', price: 1000, weekendPrice: 1200 },
-    { id: 'b4', label: 'Prime time', start: '18:00', end: '20:00', price: 1200, weekendPrice: 1500 },
-    { id: 'b5', label: 'Night', start: '20:00', end: '22:00', price: 1200, weekendPrice: 1500 },
-    { id: 'b6', label: 'Late night', start: '22:00', end: '00:00', price: 1000, weekendPrice: 1200 },
+    { id: 's1', label: 'Morning', start: '06:00', end: '09:00' },
+    { id: 's2', label: 'Late morning', start: '09:00', end: '12:00' },
+    { id: 's3', label: 'Afternoon', start: '13:00', end: '16:00' },
+    { id: 's4', label: 'Evening', start: '16:00', end: '19:00' },
   ] },
 ];
 
@@ -59,7 +52,8 @@ const SAMPLE_TEAMS = ['Morning Strikers XI', 'Riverside Royals', 'Night Owls CC'
   function render() {
     const g = ground(), td = today();
 
-    $('grounds').innerHTML = GROUNDS.map((x) =>
+    // The ground switch only appears when there is more than one ground.
+    $('grounds').innerHTML = GROUNDS.length < 2 ? '' : GROUNDS.map((x) =>
       `<button type="button" data-g="${esc(x.id)}" aria-pressed="${x.id === g.id}">${esc(x.name)}</button>`).join('');
 
     $('days').innerHTML = [0, 1, 2, 3, 4, 5, 6].map((i) => {
@@ -71,18 +65,20 @@ const SAMPLE_TEAMS = ['Morning Strikers XI', 'Riverside Royals', 'Night Owls CC'
     }).join('');
 
     const weekend = isWeekend(state.date);
+    const priced = g.slots.some((s) => s.price != null);
     $('dayh').textContent = fmtDay(state.date, { weekday: 'long', day: 'numeric', month: 'long' });
     let open = 0;
     $('slots').innerHTML = g.slots.map((s) => {
       const st = slotStatus(g, state.date, s);
       if (st.kind === 'open') open++;
+      const price = weekend ? (s.weekendPrice ?? s.price) : s.price;
       return `<li class="slot ${st.kind}">
         <span class="tm">${esc(t12(s.start))} – ${esc(t12(s.end))}</span>
-        <span class="pr">${money(weekend ? s.weekendPrice : s.price)}</span>
+        ${price != null ? `<span class="pr">${money(price)}</span>` : ''}
         <span class="lb">${esc(s.label)}</span>
         <span class="st">${esc(st.text)}</span></li>`;
     }).join('');
-    $('summary').textContent = `${open} of ${g.slots.length} slots open${weekend ? ' · weekend prices' : ''}`;
+    $('summary').textContent = `${open} of ${g.slots.length} slots open${weekend && priced ? ' · weekend prices' : ''}`;
   }
 
   $('grounds').addEventListener('click', (e) => { const b = e.target.closest('[data-g]'); if (b) { state.ground = b.dataset.g; render(); } });
@@ -93,6 +89,6 @@ const SAMPLE_TEAMS = ['Morning Strikers XI', 'Riverside Royals', 'Night Owls CC'
   $('fvenue').textContent = VENUE.name;
   $('addr').textContent = VENUE.address;
   const tel = VENUE.phone.replace(/[^\d+]/g, '');
-  $('fcontact').innerHTML = `${esc(VENUE.address)} · <a href="tel:${esc(tel)}">${esc(VENUE.phone)}</a>`;
+  $('fcontact').innerHTML = esc(VENUE.address) + (tel ? ` · <a href="tel:${esc(tel)}">${esc(VENUE.phone)}</a>` : '');
   render();
 }

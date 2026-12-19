@@ -36,6 +36,8 @@ button { font: inherit; color: inherit; cursor: pointer; min-height: 44px; borde
 .addr { margin: 8px 0 0; color: #d3e8da; }
 .field { width: 220px; flex: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.chips:empty { display: none; }
+.chips:empty + .days { margin-top: 22px; }
 .chips button { background: rgba(0,0,0,.15); border: 1.5px solid rgba(255,255,255,.55); color: #fff; padding: 0 18px; font-weight: 600; border-radius: 999px; }
 .chips [aria-pressed="true"] { background: #fff; color: #0d4a2a; border-color: #fff; }
 .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 14px; }
