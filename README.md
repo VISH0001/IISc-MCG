@@ -23,12 +23,21 @@ Live site: https://mcg.iisc.workers.dev/
 | --- | --- | --- | --- |
 | Weekly slots (add, edit, delete, copy) | Yes | Yes | No |
 | Booking window (open now or later, last date, slots per team) | Yes | Yes | No |
-| Book or cancel any booking | Yes | Yes | No |
+| Add or remove any team in any slot | Yes | Yes | No |
 | Create captain logins, reset their passwords | Yes | Yes | No |
 | Ban and unban teams or players | Yes | Yes | No |
 | Create admins, reset their passwords | Yes | No | No |
 | Change own password | Yes | Yes | Yes |
-| Book slots for own team (within the limits), cancel own bookings | No | No | Yes |
+| Book a place in a slot for own team (within the limits), cancel own bookings | No | No | Yes |
+
+## How booking works
+
+- Each slot is a match between **two teams**. The schedule shows "Open", "Team A vs Open" or "Team A vs Team B".
+- When many captains press Book at the same moment, the database handles the requests strictly one at a time
+  (D1 is single-threaded per database). One statement checks the slot has space, the team is not already in it,
+  and the team is under its limit, and inserts the booking. The first two requests to arrive get the slot;
+  everyone else is told it is full. Double bookings cannot happen.
+- Captains waiting for a scheduled opening see a countdown, and the page refreshes itself when booking opens.
 
 ## First-time setup
 

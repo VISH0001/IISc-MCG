@@ -17,11 +17,12 @@ const VENUE = {
     const td = data.today;
     if (!state.date || !data.days.some((d) => d.date === state.date)) state.date = td;
 
+    const per = data.teams_per_slot || 2;
     $('days').innerHTML = data.days.map((d, i) => {
-      const n = d.slots.length, booked = d.slots.filter((s) => s.booking).length;
-      const f = n ? booked / n : 0;
+      const seats = d.slots.length * per, taken = d.slots.reduce((n, s) => n + s.bookings.length, 0);
+      const f = seats ? taken / seats : 0;
       const label = fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' });
-      return `<button type="button" data-d="${esc(d.date)}" aria-pressed="${d.date === state.date}" aria-label="${esc(label)}, ${booked} of ${n} slots booked">
+      return `<button type="button" data-d="${esc(d.date)}" aria-pressed="${d.date === state.date}" aria-label="${esc(label)}, ${Math.round(f * 100)}% booked">
         <small>${i === 0 ? 'Today' : esc(fmtDay(d.date, { weekday: 'short' }))}</small><b>${MCG.parse(d.date).getDate()}</b><i style="width:${f * 100}%"></i></button>`;
     }).join('');
 
@@ -30,15 +31,16 @@ const VENUE = {
     let open = 0;
     $('slots').innerHTML = day.slots.map((s) => {
       const over = state.date < td || (state.date === td && s.start <= data.now);
-      const kind = s.booking ? 'booked' : over ? 'over' : 'open';
-      if (kind === 'open') open++;
-      const text = s.booking ? s.booking.team : over ? 'Not booked' : 'Open';
+      const n = s.bookings.length;
+      const kind = over ? 'over' : n >= per ? 'booked' : n ? 'half' : 'open';
+      if (!over && n < per) open++;
+      const text = over && !n ? 'Not booked' : MCG.matchText(s.bookings);
       return `<li class="slot ${kind}">
         <span class="tm">${esc(t12(s.start))} – ${esc(t12(s.end))}</span>
         <span class="lb">${esc(s.label)}</span>
         <span class="st">${esc(text)}</span></li>`;
     }).join('') || '<li class="empty">No slots on this day.</li>';
-    $('summary').textContent = day.slots.length ? `${open} of ${day.slots.length} slots open` : '';
+    $('summary').textContent = day.slots.length ? `${open} of ${day.slots.length} slots have space` : '';
     const line = bookingLine(data.booking);
     $('status').textContent = line;
     $('status').className = 'status ' + data.booking.state;

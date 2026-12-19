@@ -1,9 +1,9 @@
 // Dashboard after logging in. What you see depends on your role: CEO, admin or captain.
 {
-  const { esc, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, addDays } = MCG;
+  const { esc, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, addDays, matchText } = MCG;
   const $ = (id) => document.getElementById(id);
   const panel = $('panel');
-  let me = null, myBan = null, seq = 0;
+  let me = null, myBan = null, seq = 0, timer = null;
 
   const TABS = {
     captain: [['book', 'Book a slot'], ['mine', 'My bookings'], ['account', 'Account']],
@@ -31,6 +31,7 @@
     const cur = current();
     $('tabs').innerHTML = tabs().map(([k, label]) => `<a href="#${k}"${k === cur ? ' aria-current="page"' : ''}>${esc(label)}</a>`).join('');
     panel.onclick = panel.onsubmit = panel.onchange = null;
+    clearInterval(timer); timer = null;
     try {
       const html = await VIEWS[cur].load();
       if (my !== seq) return; // another tab was chosen meanwhile
@@ -44,40 +45,61 @@
   const refresh = () => show();
 
   // ---------- captain: book a slot ----------
-  let bookData = null;
   const book = {
     async load() {
       const [s, mine, meR] = await Promise.all([api('/api/schedule?days=62'), api('/api/bookings'), api('/api/me')]);
-      myBan = meR.ban; bookData = s;
-      const b = s.booking, used = mine.bookings.length;
+      myBan = meR.ban;
+      book.offset = s.server_ms - Date.now(); // difference between this phone's clock and the server's
+      book.openAt = s.booking.state === 'scheduled' ? s.booking.open_at : null;
+      const b = s.booking, used = mine.bookings.length, per = s.teams_per_slot || 2;
       const canBook = b.state === 'open' && !myBan && used < b.per_team;
       let notes = '';
       if (myBan) notes += `<p class="notice bad">Your team is banned from booking. Reason: ${esc(myBan.reason)}</p>`;
-      if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))} Your team can have ${b.per_team} upcoming ${b.per_team === 1 ? 'booking' : 'bookings'} at a time, and you have ${used}.</p>`;
+      if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))} Your team can hold ${b.per_team} upcoming ${b.per_team === 1 ? 'booking' : 'bookings'} at a time, and you have ${used}.</p>`;
+      else if (b.state === 'scheduled') notes += `<p class="notice wait">${esc(bookingLine(b))} <span id="countdown"></span></p>`;
       else notes += `<p class="notice wait">${esc(bookingLine(b))}</p>`;
       const lastDay = b.state === 'open' || b.state === 'scheduled' ? (b.until || s.today) : addDays(s.today, 6);
       const days = s.days.filter((d) => d.date <= lastDay && d.slots.length);
       const groups = days.map((d) => `<section class="daygroup"><h3>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h3><ul class="list">${
         d.slots.map((sl) => {
-          const over = isOver(d.date, sl.start);
-          const mineB = sl.booking && sl.booking.captain_id === me.id;
+          const over = isOver(d.date, sl.start), n = sl.bookings.length;
+          const mineB = sl.bookings.some((x) => x.captain_id === me.id);
           let right, cls = '';
           if (mineB) { cls = 'mine'; right = '<span class="badge ok">Your booking</span>'; }
-          else if (sl.booking) { cls = 'booked'; right = `<span>${esc(sl.booking.team)}</span>`; }
           else if (over) { cls = 'over'; right = '<span class="sub">Over</span>'; }
-          else right = `<button class="btn primary small" data-act="book" data-date="${esc(d.date)}" data-slot="${sl.slot_id}"${canBook && sl.slot_id ? '' : ' disabled'}>Book</button>`;
-          return `<li class="item ${cls}"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)}</span></div><div class="acts">${right}</div></li>`;
+          else if (n >= per) { cls = 'booked'; right = '<span class="sub">Full</span>'; }
+          else {
+            cls = n ? 'half' : '';
+            right = `<button class="btn primary small" data-act="book" data-date="${esc(d.date)}" data-slot="${sl.slot_id}"${canBook && sl.slot_id ? '' : ' disabled'}>${n ? 'Book (play them)' : 'Book'}</button>`;
+          }
+          return `<li class="item ${cls}"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)}</span>
+            <span class="match">${esc(over && !n ? 'Not booked' : matchText(sl.bookings))}</span></div><div class="acts">${right}</div></li>`;
         }).join('')}</ul></section>`).join('');
-      return `<h2>Book a slot</h2>${notes}${groups || '<p class="empty-note">There are no slots to show yet.</p>'}`;
+      return `<h2>Book a slot</h2><p class="hint">Each slot is a match between two teams. The first two teams to book a slot get it.</p>${notes}${groups || '<p class="empty-note">There are no slots to show yet.</p>'}`;
     },
     bind() {
+      // Waiting for booking to open: count down, then refresh by itself the moment it opens.
+      if (book.openAt) {
+        const tick = () => {
+          const left = book.openAt - (Date.now() + book.offset);
+          const el = document.getElementById('countdown');
+          if (left <= 0) { clearInterval(timer); timer = null; return refresh(); }
+          if (el && left < 24 * 3600000) {
+            const sec = Math.ceil(left / 1000), h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, x = sec % 60;
+            el.textContent = `Opens in ${h ? h + 'h ' : ''}${m}m ${String(x).padStart(2, '0')}s. Keep this page open; it will update by itself.`;
+          }
+        };
+        tick(); timer = setInterval(tick, 1000);
+      }
       panel.onclick = (e) => {
         const btn = e.target.closest('[data-act="book"]');
         if (!btn) return;
+        btn.textContent = 'Booking…';
         run(btn, async () => {
-          await api('/api/bookings', { method: 'POST', body: { date: btn.dataset.date, slot_id: Number(btn.dataset.slot) } });
-          toast('Booked! It now shows on the public schedule.');
-          refresh();
+          try {
+            await api('/api/bookings', { method: 'POST', body: { date: btn.dataset.date, slot_id: Number(btn.dataset.slot) } });
+            toast('Booked! It now shows on the public schedule.');
+          } finally { refresh(); }
         });
       };
     },
@@ -89,7 +111,8 @@
       const n = nowIST();
       const r = await api(`/api/bookings?from=${n.date}&to=${addDays(n.date, 120)}`);
       const items = r.bookings.map((b) => `<li class="item mine"><div class="main"><b>${esc(fmtDay(b.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</b>
-        <span class="sub">${esc(range(b.start, b.end))}${b.label ? ' · ' + esc(b.label) : ''}</span></div>
+        <span class="sub">${esc(range(b.start, b.end))}${b.label ? ' · ' + esc(b.label) : ''}</span>
+        <span class="match">${esc(b.team)} vs ${esc(b.opponent || 'Open (waiting for an opponent)')}</span></div>
         <div class="acts">${isOver(b.date, b.start) ? '<span class="sub">Started</span>' : `<button class="btn danger small" data-act="cancel" data-id="${b.id}">Cancel</button>`}</div></li>`).join('');
       return `<h2>My bookings</h2><p class="hint">Your team's upcoming bookings. You can cancel a booking any time before it starts.</p>
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">You have no upcoming bookings. Go to <a href="#book">Book a slot</a>.</p>'}`;
@@ -132,28 +155,28 @@
   const bookings = {
     async load() {
       const [s, u] = await Promise.all([api(`/api/schedule?days=${bookRange}`), api('/api/users')]);
+      const per = s.teams_per_slot || 2;
       const caps = u.users.filter((x) => x.role === 'captain');
       const capName = Object.fromEntries(caps.map((c) => [c.id, c.username]));
       const options = '<option value="">Other team (type the name below)</option>' + caps.map((c) =>
         `<option value="${c.id}">${esc(c.team || c.username)} (${esc(c.username)})${c.ban_reason ? ' – banned' : ''}</option>`).join('');
       const groups = s.days.filter((d) => d.slots.length).map((d) => `<section class="daygroup"><h3>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h3><ul class="list">${
         d.slots.map((sl) => {
-          const over = isOver(d.date, sl.start);
-          if (sl.booking) {
-            const who = sl.booking.captain_id ? `Booked by captain ${esc(capName[sl.booking.captain_id] || '(deleted)')}` : 'Booked by admin';
-            return `<li class="item booked${over ? ' over' : ''}"><div class="main"><b>${esc(range(sl.start, sl.end))} · ${esc(sl.booking.team)}</b><span class="sub">${esc(sl.label)}${sl.label ? ' · ' : ''}${who}</span></div>
-              <div class="acts"><button class="btn danger small" data-act="cancel" data-id="${sl.booking.id}">Cancel</button></div></li>`;
-          }
-          if (over) return `<li class="item over"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)} · Not booked</span></div></li>`;
-          return `<li class="item"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)} · Open</span></div>
-            <div class="acts"><button class="btn small" data-act="open" type="button">Book for a team</button></div>
+          const over = isOver(d.date, sl.start), n = sl.bookings.length;
+          const cls = over ? 'over' : n >= per ? 'booked' : n ? 'half' : '';
+          const teams = sl.bookings.map((bk) => `<span class="sub" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:6px">
+              <span><b style="display:inline">${esc(bk.team)}</b> · ${bk.captain_id ? `captain ${esc(capName[bk.captain_id] || '(deleted)')}` : 'added by admin'}</span>
+              <button class="btn danger small" data-act="cancel" data-id="${bk.id}" data-team="${esc(bk.team)}" type="button">Remove</button></span>`).join('');
+          const add = !over && n < per && sl.slot_id ? `<div class="acts"><button class="btn small" data-act="open" type="button">${n ? 'Add the opponent' : 'Add a team'}</button></div>
             <form class="grid-form" data-form="adminbook" data-date="${esc(d.date)}" data-slot="${sl.slot_id}" style="flex:1 1 100%" hidden novalidate>
               <label class="f">Team<select name="captain_id">${options}</select></label>
               <label class="f">Team name (if not in the list)<input name="team" maxlength="60"></label>
-              <button class="btn primary" type="submit">Confirm booking</button>
-            </form></li>`;
+              <button class="btn primary" type="submit">Confirm</button>
+            </form>` : '';
+          return `<li class="item ${cls}"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)}${sl.label ? ' · ' : ''}${over ? 'Over' : n >= per ? 'Full' : n ? 'Needs an opponent' : 'Open'}</span>
+            <span class="match">${esc(over && !n ? 'Not booked' : matchText(sl.bookings))}</span>${teams}</div>${add}</li>`;
         }).join('')}</ul></section>`).join('');
-      return `<h2>Bookings</h2><p class="hint">${esc(bookingLine(s.booking))} Book a slot for any team, or cancel a booking.</p>
+      return `<h2>Bookings</h2><p class="hint">${esc(bookingLine(s.booking))} Each slot takes two teams. You can add a team to any slot, or remove one.</p>
         <div class="chooser">${[7, 14, 30].map((n) => `<button type="button" data-range="${n}" aria-pressed="${n === bookRange}">Next ${n} days</button>`).join('')}</div>
         ${groups || '<p class="empty-note">No slots yet. Add them under <a href="#slots">Slots</a>.</p>'}`;
     },
@@ -164,7 +187,7 @@
         const open = e.target.closest('[data-act="open"]');
         if (open) { const form = open.closest('.item').querySelector('form'); form.hidden = !form.hidden; return; }
         const btn = e.target.closest('[data-act="cancel"]');
-        if (btn && confirm('Cancel this booking?')) run(btn, async () => { await api(`/api/bookings/${btn.dataset.id}`, { method: 'DELETE' }); toast('Booking cancelled'); refresh(); });
+        if (btn && confirm(`Remove ${btn.dataset.team} from this slot?`)) run(btn, async () => { await api(`/api/bookings/${btn.dataset.id}`, { method: 'DELETE' }); toast('Removed'); refresh(); });
       };
       panel.onsubmit = (e) => {
         e.preventDefault();
@@ -172,7 +195,7 @@
         if (!f.captain_id && !f.team.trim()) return toast('Choose a team or type a team name.', true);
         run(form.querySelector('button'), async () => {
           await api('/api/bookings', { method: 'POST', body: { date: form.dataset.date, slot_id: Number(form.dataset.slot), captain_id: f.captain_id ? Number(f.captain_id) : undefined, team: f.team } });
-          toast('Booked'); refresh();
+          toast('Added'); refresh();
         });
       };
     },

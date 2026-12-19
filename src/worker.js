@@ -8,6 +8,7 @@ const PBKDF2_ITERATIONS = 100000;
 const COOKIE = 'mcg_sid';
 const MAX_FAILS_PER_USER = 5; // failed logins allowed per username in 15 minutes
 const MAX_FAILS_PER_IP = 30;
+const TEAMS_PER_SLOT = 2; // each slot is a match between two teams
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -30,8 +31,10 @@ const SCHEMA = [
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      date TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
      team TEXT NOT NULL, captain_id INTEGER, created_by INTEGER, created_at INTEGER NOT NULL,
-     UNIQUE (date, start_time))`,
+     seat INTEGER NOT NULL DEFAULT 1,
+     UNIQUE (date, start_time, seat))`,
   `CREATE INDEX IF NOT EXISTS bookings_by_captain ON bookings (captain_id, date)`,
+  `CREATE INDEX IF NOT EXISTS bookings_by_slot ON bookings (date, start_time)`,
   `CREATE TABLE IF NOT EXISTS bans (
      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT NOT NULL, reason TEXT NOT NULL,
      created_by INTEGER, created_at INTEGER NOT NULL)`,
@@ -142,9 +145,27 @@ const isStaff = (u) => u && (u.role === 'ceo' || u.role === 'admin');
 
 // ---------- database setup ----------
 let schemaReady = null;
+// Older databases allowed one team per slot. Move them to the two-team layout, keeping every booking.
+async function upgradeBookings(env) {
+  const { results } = await env.DB.prepare('PRAGMA table_info(bookings)').all();
+  if (results.some((c) => c.name === 'seat')) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE bookings_v2 (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      date TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+      team TEXT NOT NULL, captain_id INTEGER, created_by INTEGER, created_at INTEGER NOT NULL,
+      seat INTEGER NOT NULL DEFAULT 1, UNIQUE (date, start_time, seat))`),
+    env.DB.prepare(`INSERT INTO bookings_v2 (id, date, start_time, end_time, label, team, captain_id, created_by, created_at, seat)
+      SELECT id, date, start_time, end_time, label, team, captain_id, created_by, created_at, 1 FROM bookings`),
+    env.DB.prepare('DROP TABLE bookings'),
+    env.DB.prepare('ALTER TABLE bookings_v2 RENAME TO bookings'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS bookings_by_captain ON bookings (captain_id, date)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS bookings_by_slot ON bookings (date, start_time)'),
+  ]);
+}
 async function ensureDatabase(env) {
   if (!env.DB) fail(500, 'The database is not connected yet. Check the Cloudflare build log.');
-  if (!schemaReady) schemaReady = env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s))).catch((e) => { schemaReady = null; throw e; });
+  if (!schemaReady) schemaReady = env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s))).then(() => upgradeBookings(env)).catch((e) => { schemaReady = null; throw e; });
   await schemaReady;
   // First run: create the CEO and the first admin from the INITIAL_PASSWORD secret.
   const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
@@ -177,17 +198,16 @@ async function schedule(env, from, days) {
   const to = addDays(from, days - 1);
   const [{ results: slots }, { results: books }] = await env.DB.batch([
     env.DB.prepare('SELECT id, weekday, start_time, end_time, label FROM slots ORDER BY start_time'),
-    env.DB.prepare('SELECT id, date, start_time, end_time, label, team, captain_id FROM bookings WHERE date BETWEEN ? AND ? ORDER BY start_time').bind(from, to),
+    env.DB.prepare('SELECT id, date, start_time, end_time, label, team, captain_id, seat FROM bookings WHERE date BETWEEN ? AND ? ORDER BY start_time, seat').bind(from, to),
   ]);
   const out = [];
   for (let i = 0; i < days; i++) {
     const date = addDays(from, i), wd = weekdayOf(date);
-    const list = slots.filter((s) => s.weekday === wd).map((s) => ({ slot_id: s.id, start: s.start_time, end: s.end_time, label: s.label, booking: null }));
+    const list = slots.filter((s) => s.weekday === wd).map((s) => ({ slot_id: s.id, start: s.start_time, end: s.end_time, label: s.label, bookings: [] }));
     for (const b of books.filter((b) => b.date === date)) {
-      const match = list.find((s) => s.start === b.start_time);
-      const booking = { id: b.id, team: b.team, captain_id: b.captain_id };
-      if (match) match.booking = booking;
-      else list.push({ slot_id: null, start: b.start_time, end: b.end_time, label: b.label, booking });
+      let match = list.find((s) => s.start === b.start_time);
+      if (!match) list.push(match = { slot_id: null, start: b.start_time, end: b.end_time, label: b.label, bookings: [] });
+      match.bookings.push({ id: b.id, team: b.team, captain_id: b.captain_id, seat: b.seat });
     }
     list.sort((a, b) => a.start.localeCompare(b.start));
     out.push({ date, slots: list });
@@ -216,10 +236,9 @@ async function api(request, env, url, ctx = {}) {
     const [settings, list] = await Promise.all([getSettings(env), schedule(env, from, days)]);
     const staff = isStaff(me);
     for (const d of list) for (const s of d.slots) {
-      if (s.booking) s.booking = staff || (me && s.booking.captain_id === me.id)
-        ? s.booking : { team: s.booking.team };
+      s.bookings = s.bookings.map((b) => staff || (me && b.captain_id === me.id) ? b : { team: b.team, seat: b.seat });
     }
-    return json({ today: now.date, now: now.hm, booking: settings, days: list });
+    return json({ today: now.date, now: now.hm, server_ms: Date.now(), teams_per_slot: TEAMS_PER_SLOT, booking: settings, days: list });
   }
 
   // --- login / logout / me ---
@@ -370,10 +389,11 @@ async function api(request, env, url, ctx = {}) {
     const from = isDate(url.searchParams.get('from')) ? url.searchParams.get('from') : now.date;
     const to = isDate(url.searchParams.get('to')) ? url.searchParams.get('to') : addDays(from, 30);
     const q = isStaff(me)
-      ? env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.captain_id, u.username AS captain
+      ? env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.captain_id, b.seat, u.username AS captain
           FROM bookings b LEFT JOIN users u ON u.id = b.captain_id WHERE b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(from, to)
-      : env.DB.prepare(`SELECT id, date, start_time AS start, end_time AS end, label, team FROM bookings
-          WHERE captain_id = ? AND date BETWEEN ? AND ? ORDER BY date, start_time`).bind(me.id, from, to);
+      : env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.seat,
+            (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
+          FROM bookings b WHERE b.captain_id = ? AND b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(me.id, from, to);
     return json({ bookings: (await q.all()).results });
   }
   if (path === '/api/bookings' && method === 'POST') {
@@ -383,7 +403,7 @@ async function api(request, env, url, ctx = {}) {
     const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(Number(body.slot_id)).first();
     if (!slot || slot.weekday !== weekdayOf(body.date)) fail(400, 'That slot is not available on this date.');
     if (body.date < now.date || (body.date === now.date && slot.start_time <= now.hm)) fail(400, 'This slot has already started.');
-    let team, captainId;
+    let team, captainId, perTeam = null;
     if (isStaff(me)) {
       if (body.captain_id) {
         const cap = await env.DB.prepare(`SELECT id, team, username FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.captain_id)).first() || fail(400, 'That captain no longer exists.');
@@ -396,19 +416,35 @@ async function api(request, env, url, ctx = {}) {
       if (s.state === 'scheduled') fail(403, 'Booking has not opened yet.');
       if (s.state !== 'open') fail(403, 'Booking is closed right now.');
       if (s.until && body.date > s.until) fail(403, 'Bookings are not open for this date yet.');
-      team = me.team || me.username; captainId = me.id;
-      try {
-        const r = await env.DB.prepare(`INSERT INTO bookings (date, start_time, end_time, label, team, captain_id, created_by, created_at)
-            SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM bookings WHERE captain_id = ? AND date >= ?) < ?`)
-          .bind(body.date, slot.start_time, slot.end_time, slot.label, team, captainId, me.id, Date.now(), me.id, now.date, s.per_team).run();
-        if (!r.meta.changes) fail(409, `Your team already has ${s.per_team} upcoming ${s.per_team === 1 ? 'booking' : 'bookings'}, which is the limit.`);
-        return json({ ok: true });
-      } catch (e) { if (e instanceof HttpError) throw e; if (/UNIQUE/i.test(String(e))) fail(409, 'Sorry, this slot was just booked by another team.'); throw e; }
+      team = me.team || me.username; captainId = me.id; perTeam = s.per_team;
     }
+    // One statement does every check and the insert together. The database runs statements one at a time,
+    // so when many teams press Book at once, the first two to arrive get the slot and the rest are told it is full.
+    const d = body.date, st = slot.start_time;
+    let result;
     try {
-      await env.DB.prepare(`INSERT INTO bookings (date, start_time, end_time, label, team, captain_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(body.date, slot.start_time, slot.end_time, slot.label, team, captainId, me.id, Date.now()).run();
-    } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'This slot is already booked.'); throw e; }
+      result = await env.DB.prepare(`INSERT INTO bookings (date, start_time, end_time, label, team, captain_id, created_by, created_at, seat)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+          CASE WHEN EXISTS (SELECT 1 FROM bookings WHERE date = ?1 AND start_time = ?2 AND seat = 1) THEN 2 ELSE 1 END
+        WHERE (SELECT COUNT(*) FROM bookings WHERE date = ?1 AND start_time = ?2) < ?9
+          AND NOT EXISTS (SELECT 1 FROM bookings WHERE date = ?1 AND start_time = ?2
+                          AND ((?6 IS NOT NULL AND captain_id = ?6) OR lower(team) = lower(?5)))
+          AND (?10 IS NULL OR (SELECT COUNT(*) FROM bookings WHERE captain_id = ?6 AND date >= ?11) < ?10)`)
+        .bind(d, st, slot.end_time, slot.label, team, captainId, me.id, Date.now(), TEAMS_PER_SLOT, perTeam, now.date).run();
+    } catch (e) {
+      if (/UNIQUE/i.test(String(e))) fail(409, 'Sorry, this slot just filled up. Please pick another one.');
+      throw e;
+    }
+    if (!result.meta.changes) {
+      // Work out which check stopped it, to give a clear message.
+      const [{ n: taken }, same] = await Promise.all([
+        env.DB.prepare('SELECT COUNT(*) AS n FROM bookings WHERE date = ? AND start_time = ?').bind(d, st).first(),
+        env.DB.prepare('SELECT 1 AS x FROM bookings WHERE date = ? AND start_time = ? AND ((? IS NOT NULL AND captain_id = ?) OR lower(team) = lower(?))').bind(d, st, captainId, captainId, team).first(),
+      ]);
+      if (same) fail(409, `${team} is already in this slot.`);
+      if (taken >= TEAMS_PER_SLOT) fail(409, 'Sorry, this slot just filled up. Please pick another one.');
+      fail(409, `Your team already has ${perTeam} upcoming ${perTeam === 1 ? 'booking' : 'bookings'}, which is the limit.`);
+    }
     return json({ ok: true });
   }
   if ((m = path.match(/^\/api\/bookings\/(\d+)$/)) && method === 'DELETE') {

@@ -52,5 +52,11 @@ const MCG = (() => {
     return 'Booking is closed right now.';
   }
 
-  return { esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine };
+  // "Open", "Team A vs Open" or "Team A vs Team B"
+  const matchText = (bookings) => {
+    const t = [...(bookings || [])].sort((a, b) => a.seat - b.seat).map((b) => b.team);
+    return t.length === 0 ? 'Open' : t.length === 1 ? `${t[0]} vs Open` : `${t[0]} vs ${t[1]}`;
+  };
+
+  return { matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine };
 })();

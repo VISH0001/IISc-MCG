@@ -22,6 +22,7 @@
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 * { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Barlow, system-ui, -apple-system, "Segoe UI", sans-serif; overflow-x: clip; }
 h1, h2 { font-family: "Barlow Condensed", Barlow, sans-serif; font-weight: 700; line-height: 1.05; margin: 0; }
 .wrap { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
@@ -81,6 +82,11 @@ main.wrap { padding-top: 26px; padding-bottom: 40px; }
 .slot.booked { background: var(--clay); border-color: var(--clay); color: var(--clayink); }
 .slot.booked .lb { color: inherit; opacity: .85; }
 .slot.over { opacity: .55; }
+.slot.half { border-color: #d4a017; }
+.slot.half .st { color: var(--clayink); }
+.dot.half { border: 2px solid #d4a017; background: linear-gradient(90deg, var(--clay) 50%, transparent 50%); }
+.item.half { border-color: #d4a017; }
+.item .match { display: block; font-weight: 700; margin-top: 2px; overflow-wrap: anywhere; }
 .slots .empty { grid-column: 1 / -1; padding: 24px; border: 2px dashed var(--line); border-radius: 14px; text-align: center; color: var(--mute); list-style: none; }
 .status { margin: 0 0 18px; padding: 10px 14px; border-radius: 12px; background: var(--soft); border-inline-start: 4px solid var(--mute); font-weight: 600; }
 .status.open { border-color: var(--ok); }
