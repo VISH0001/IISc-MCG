@@ -242,6 +242,8 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 .open-seat { border-style: dashed; }
 .kicker-dark { margin: 0 0 4px; font-weight: 600; color: var(--mute); font-size: 14px; }
 .squad-state { font-weight: 700; margin: 8px 0; }
+.squad-hist { margin-top: 12px; background: var(--soft); }
+.squad-hist .log-row { grid-template-columns: 1fr; }
 .squad-state.ok { color: var(--ok); }
 .squad-state.due { color: #8a6100; }
 .squad { margin: 6px 0 12px; padding-left: 28px; columns: 2; column-gap: 28px; }

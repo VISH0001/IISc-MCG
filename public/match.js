@@ -6,7 +6,7 @@
   const panel = $('panel');
   const q = new URLSearchParams(location.search);
   const date = q.get('date'), start = q.get('start');
-  let data = null, offset = 0, openPicker = q.get('squad') === '1';
+  let data = null, offset = 0, openPicker = q.get('squad') === '1', openHistory = q.get('history') === '1';
   const now = () => Date.now() + offset; // the server's clock, so deadlines are right even if the phone's clock is off
 
   const inTime = (ms) => {
@@ -26,7 +26,7 @@
       : `<p class="empty-note">Squad not added yet.${now() < t.squad_due ? ' Due before the match starts.' : ''}</p>`;
     let tools = '';
     if (t.booking_id) {
-      const captain = data.viewer === 'captain';
+      const captain = data.viewer === 'captain', staff = data.viewer === 'admin' || data.viewer === 'ceo';
       const notes = [];
       if (t.can_edit_squad) notes.push(captain ? `Add at least ${data.min_squad} players before the match starts.` : 'As an admin you can change this squad at any time.');
       else notes.push(`Squad changes closed on ${fmtMoment(t.squad_deadline)}.`);
@@ -34,7 +34,9 @@
       tools = `<div class="team-tools">
           ${t.can_edit_squad ? `<button class="btn primary" data-act="edit" data-id="${t.booking_id}" type="button">${n ? 'Edit squad' : 'Add squad'}</button>` : ''}
           ${t.can_cancel ? `<button class="btn danger" data-act="cancel" data-id="${t.booking_id}" data-team="${esc(t.team)}" type="button">${captain ? 'Cancel slot' : 'Remove this team'}</button>` : ''}
+          ${staff ? `<button class="btn" data-act="hist" data-id="${t.booking_id}" type="button">Squad history</button>` : ''}
         </div>
+        ${staff ? `<div class="card squad-hist" data-hist="${t.booking_id}" hidden></div>` : ''}
         <p class="hint">${esc(notes.join(' '))}</p>
         <div class="card picker-host" data-picker="${t.booking_id}" hidden></div>`;
     }
@@ -58,6 +60,31 @@
       <p class="hint" style="margin-top:20px">Rules: each squad needs at least ${data.min_squad} registered players before the match starts, and can be changed until ${data.squad_hours} hours after the match. Each player can play ${data.player_limit} ${data.player_limit === 1 ? 'match' : 'matches'} per booking cycle. Captains can cancel up to ${data.cancel_hours} hours before the match.</p>`;
   }
 
+  // Admins: every save of a squad, with how long before or after the match it happened.
+  const when = (at, h) => {
+    const rel = (ms) => { const m = Math.round(Math.abs(ms) / 60000); return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`; };
+    if (at < h.start_ms) return `${rel(h.start_ms - at)} before the match`;
+    if (at <= h.end_ms) return 'during the match';
+    return `${rel(at - h.end_ms)} after the match${at > h.deadline ? ', after the squad deadline' : ''}`;
+  };
+  async function toggleHistory(id, open) {
+    const box = panel.querySelector(`[data-hist="${id}"]`);
+    if (!box) return;
+    if (!box.hidden && !open) { box.hidden = true; return; }
+    box.hidden = false; box.innerHTML = '<p class="hint" style="margin:0">Loading…</p>';
+    try {
+      const h = await api(`/api/bookings/${id}/squad-history`);
+      box.innerHTML = `<h3 style="margin:0 0 4px">Squad history: ${esc(h.team)}</h3>
+        <p class="hint" style="margin:0 0 8px">Squad changes close ${esc(fmtMoment(h.deadline))}.</p>
+        ${h.entries.length ? `<ul class="list log">${h.entries.map((e) => `<li class="log-row">
+          <time>${esc(fmtMoment(e.at))}<br><span class="sub">${esc(when(e.at, h))}</span></time>
+          <span><b>${esc(e.who || 'unknown')}</b> <span class="role-tag">${esc({ ceo: 'CEO', admin: 'Admin', captain: 'Captain' }[e.role] || e.role)}</span></span>
+          <span class="what">${e.added.length ? `<b>Added:</b> ${esc(e.added.join(', '))}<br>` : ''}${e.removed.length ? `<b>Removed:</b> ${esc(e.removed.join(', '))}<br>` : ''}${!e.added.length && !e.removed.length ? 'Saved with no changes<br>' : ''}
+            <details><summary>Squad after this save (${e.players.length})</summary>${esc(e.players.join(', '))}</details></span></li>`).join('')}</ul>`
+          : '<p class="empty-note">No squad has been saved for this booking yet.</p>'}`;
+    } catch (x) { box.innerHTML = `<p class="notice bad" style="margin:0">${esc(x.message)}</p>`; }
+  }
+
   async function load() {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^\d\d:\d\d$/.test(start || '')) {
       $('title').textContent = 'Match not found';
@@ -68,6 +95,7 @@
       data = await api(`/api/match?date=${encodeURIComponent(date)}&start=${encodeURIComponent(start)}`);
       offset = data.server_ms - Date.now();
       render();
+      if (openHistory) { openHistory = false; for (const t of data.teams) if (t && t.booking_id) toggleHistory(String(t.booking_id), true); }
       // Came from an "Add squad" / "Edit squad" button: open the squad picker straight away (once).
       if (openPicker) {
         openPicker = false;
@@ -102,6 +130,7 @@
         onSaved: load, onClose: () => { b.hidden = false; }, intro });
       return;
     }
+    if (b.dataset.act === 'hist') { toggleHistory(b.dataset.id); return; }
     if (b.dataset.act === 'cancel') {
       const captain = data.viewer === 'captain';
       if (!confirm(captain ? 'Cancel this slot? Your place goes back to other teams and your squad is deleted, so your players can be picked for other matches.' : `Remove ${b.dataset.team} from this match? Their squad is deleted too.`)) return;

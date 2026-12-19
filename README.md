@@ -85,6 +85,8 @@ Captains get each alert as a phone notification (on devices where they turned no
 - 12 hours before squad changes close after a match.
 - When they book, when an opponent joins or cancels, when an admin books, removes or changes their squad.
 - When a place opens in a slot they could still book (other captains under their limit, not banned).
+- Admins (not the CEO) get an alert when squad changes have closed and a squad is still missing, asking them to
+  ban both captains and add the squad themselves so the match counts for its players.
 
 Alerts wait in an outbox and go out straight away when possible; the 15-minute cron job sends anything left,
 so no request has to wait for email. Phone notifications use Web Push with keys kept in the database.
@@ -115,6 +117,10 @@ Never put these values in this repository.
   mobile, designation, SR / membership No.), with who made it.
 - **Login history** (Captains tab for admins, Admins tab for the CEO): every change to a login's name, email,
   mobile and team, and password resets, with who made them.
+- **Squad history** (admins, on each match page): every save of a squad, who made it, who was added or removed,
+  the full squad after the save, and how long before or after the match it happened.
+- **Player matches** (captains and admins, Players > Matches): every match a player has been in a squad for,
+  newest first.
 - **Activity log**: admins see everyone's actions except the CEO's; the CEO sees everything.
 
 ## One-date slots

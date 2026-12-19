@@ -90,6 +90,11 @@ const SCHEMA = [
      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, at INTEGER NOT NULL, by_id INTEGER, who TEXT, role TEXT,
      action TEXT NOT NULL, changes TEXT NOT NULL DEFAULT '[]')`,
   `CREATE INDEX IF NOT EXISTS user_history_by_user ON user_history (user_id, id)`,
+  // Every time a squad is saved: who, when, who was added or removed, and the full squad after the save.
+  `CREATE TABLE IF NOT EXISTS squad_history (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, booking_id INTEGER NOT NULL, at INTEGER NOT NULL, user_id INTEGER, who TEXT, role TEXT,
+     team TEXT NOT NULL, added TEXT NOT NULL DEFAULT '[]', removed TEXT NOT NULL DEFAULT '[]', players TEXT NOT NULL DEFAULT '[]')`,
+  `CREATE INDEX IF NOT EXISTS squad_history_by_booking ON squad_history (booking_id, id)`,
 ];
 
 // Columns added after the first version. Older databases get them on the next visit.
@@ -517,6 +522,27 @@ async function sendReminders(env) {
       await queueAlert(env, b.captain_id, { title: `Squad changes close soon: ${name}`, body: `Squad changes for your match on ${matchWhen(b)} close on ${atTime(lock)}. Check that it lists everyone who played.`, url: matchUrl(b) + '&squad=1', tag: `l${b.id}` });
       mark('lock');
     }
+  }
+  // Squad changes have closed and a squad is still missing: tell every admin (not the CEO), once per match,
+  // so they can ban both captains and add the squad themselves (so the match counts for the players).
+  const admins = (await env.DB.prepare(`SELECT id FROM users WHERE role = 'admin'`).all()).results;
+  const seen = new Set();
+  for (const b of all) {
+    const key = `${b.date} ${b.start_time}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const both = all.filter((o) => o.date === b.date && o.start_time === b.start_time);
+    const lock = squadDeadline({ date: b.date, start_time: b.start_time, end_time: b.end_time }, s);
+    const missing = both.filter((o) => o.squad < MIN_SQUAD);
+    if (!missing.length || Date.now() < lock || Date.now() - lock > 24 * HOUR) continue;
+    if (both.some((o) => (o.sent || '').split(',').includes('admin'))) continue;
+    const name = both.length === 2 ? matchName(both[0].team, both[1].team) : matchName(b.team, null);
+    const capLine = (o) => `${o.team}: captain ${o.cap_name || 'not set'}${o.cap_phone ? ` (${o.cap_phone})` : ''}`;
+    const body = `The squad for ${missing.map((o) => o.team).join(' and ')} was not added for the match on ${matchWhen(b)} (${name}), and squad changes closed on ${atTime(lock)}.\n\n`
+      + `Under the rules, please ban the captains of both teams:\n${both.map((o) => `• ${capLine(o)}`).join('\n')}\n\n`
+      + `Then add the missing squad for this match yourself, so the match counts for the players who played.`;
+    for (const a of admins) await queueAlert(env, a.id, { title: `Squad missing after the deadline: ${name}, ${nice(b.date)}`, body, url: matchUrl(b) + '&history=1', tag: `x${b.id}` });
+    for (const o of both) stamps.push(env.DB.prepare('INSERT OR IGNORE INTO push_sent (booking_id, stage, at) VALUES (?, ?, ?)').bind(o.id, 'admin', Date.now()));
   }
   if (stamps.length) await env.DB.batch(stamps);
   await env.DB.batch([
@@ -1348,6 +1374,19 @@ async function api(request, env, url, ctx = {}) {
     }
     return json({ checked: check, total: rows.length, ready: ready.length, added, already: out.filter((x) => x.already).length, new_departments: [...newDepts.values()], rows: out });
   }
+  // Every match a player has been in a squad for, newest first (any logged-in captain or admin).
+  if ((m = path.match(/^\/api\/players\/(\d+)\/matches$/)) && method === 'GET') {
+    needUser();
+    const p = await env.DB.prepare('SELECT id, name, department FROM players WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That player no longer exists.');
+    const s = await getSettings(env);
+    const { results } = await env.DB.prepare(`SELECT b.date, b.start_time, b.end_time, b.label, b.team,
+        (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
+      FROM squad_players sp JOIN bookings b ON b.id = sp.booking_id WHERE sp.player_id = ?
+      ORDER BY b.date DESC, b.start_time DESC LIMIT 500`).bind(p.id).all();
+    const r = cycleRange(s);
+    return json({ player: p, matches: results.map((x) => ({ date: x.date, start: x.start_time, end: x.end_time, label: x.label, team: x.team, opponent: x.opponent,
+      upcoming: matchStart(x.date, x.start_time) > Date.now(), this_cycle: x.date >= r.from && x.date <= r.to })) });
+  }
   if ((m = path.match(/^\/api\/players\/(\d+)\/history$/)) && method === 'GET') {
     needStaff();
     const p = await env.DB.prepare(`SELECT p.id, p.name, p.created_at, p.created_by, u.username, u.name AS uname, u.role AS urole FROM players p
@@ -1435,6 +1474,9 @@ async function api(request, env, url, ctx = {}) {
     const missed = ids.filter((_, i) => !res[i + 1].meta.changes).map((id) => name[id]);
     const was = new Set(before.map((p) => p.id)), now2 = new Set(ids);
     const added = ids.filter((id) => !was.has(id)).map((id) => name[id]), removed = before.filter((p) => !now2.has(p.id)).map((p) => p.name);
+    const kept = ids.filter((_, i) => res[i + 1].meta.changes).map((id) => name[id]);
+    await env.DB.prepare('INSERT INTO squad_history (booking_id, at, user_id, who, role, team, added, removed, players) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(b.id, Date.now(), me.id, whoName(me), me.role, b.team, JSON.stringify(added.filter((n) => !missed.includes(n))), JSON.stringify(removed), JSON.stringify(kept)).run();
     await act(env, me, 'Saved squad', `${b.team} · ${when(b.date, b.start_time)} · ${ids.length - missed.length} players${added.length ? ` · added ${added.join(', ')}` : ''}${removed.length ? ` · removed ${removed.join(', ')}` : ''}`);
     if (isStaff(me) && b.captain_id && b.captain_id !== me.id && (added.length || removed.length)) {
       await queueAlert(env, b.captain_id, { title: `An admin changed your squad: ${b.team}`,
@@ -1443,6 +1485,16 @@ async function api(request, env, url, ctx = {}) {
     }
     if (missed.length) fail(409, `Saved, but ${missed.join(', ')} just reached the match limit and ${missed.length === 1 ? 'was' : 'were'} left out.`);
     return json({ ok: true });
+  }
+
+  // --- every save of one booking's squad (admins) ---
+  if ((m = path.match(/^\/api\/bookings\/(\d+)\/squad-history$/)) && method === 'GET') {
+    needStaff();
+    const b = await env.DB.prepare('SELECT * FROM bookings WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That booking no longer exists.');
+    const s = await getSettings(env);
+    const { results } = await env.DB.prepare('SELECT at, who, role, added, removed, players FROM squad_history WHERE booking_id = ? ORDER BY id DESC').bind(b.id).all();
+    return json({ team: b.team, start_ms: matchStart(b.date, b.start_time), end_ms: matchEnd(b.date, b.start_time, b.end_time), deadline: squadDeadline(b, s),
+      entries: results.map((h) => ({ at: h.at, who: h.who, role: h.role, added: JSON.parse(h.added), removed: JSON.parse(h.removed), players: JSON.parse(h.players) })) });
   }
 
   // --- one match: both teams, squads and deadlines (anyone can see this) ---

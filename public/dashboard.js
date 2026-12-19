@@ -387,8 +387,8 @@
           ${staff ? `<span class="sub" style="display:block">Added by ${esc(p.added_by || 'unknown')}${p.added_role ? ` (${esc(ROLE[p.added_role] || p.added_role)})` : ''}${p.created_at ? `, ${esc(stamp(p.created_at))}` : ''}${p.edits ? ` · edited ${p.edits} ${p.edits === 1 ? 'time' : 'times'}` : ''}</span>` : ''}
           <span class="sub" style="display:block">Matches this cycle: <b style="display:inline;font-size:inherit">${p.played}</b></span>
           ${p.ban ? `<span class="sub ban-line">${esc(banLine(p.ban))}</span>` : ''}</div>
-          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-hist">History</button><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
-          <div class="p-form" style="flex:1 1 100%" hidden></div>` : ''}</li>`).join('')
+          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button><button class="btn small" type="button" data-act="p-hist">History</button><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
+          <div class="p-form" style="flex:1 1 100%" hidden></div>` : `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button></div><div class="p-form" style="flex:1 1 100%" hidden></div>`}</li>`).join('')
         || `<li class="empty-note">${players.list.length ? 'No player matches your search.' : 'No players registered yet.'}</li>`;
       if (list.length > 300) panel.querySelector('[data-shown]').textContent += ' (showing the first 300: search to narrow down)';
     },
@@ -411,6 +411,23 @@
         if (act === 'reg-close') { b.closest('[data-reg], .p-form').innerHTML = ''; return; }
         if (act === 'dept-del') {
           if (confirm(`Remove ${b.dataset.name} from the list? Players already registered keep it.`)) run(b, async () => { await api(`/api/departments/${b.dataset.id}`, { method: 'DELETE' }); toast('Department removed'); refresh(); });
+          return;
+        }
+        if (act === 'p-matches') {
+          const box = item.querySelector('.p-form');
+          if (!box.hidden && box.dataset.kind === act) { box.hidden = true; return; }
+          box.dataset.kind = act; box.hidden = false; box.innerHTML = '<p class="hint">Loading…</p>';
+          try {
+            const r = await api(`/api/players/${p.id}/matches`);
+            const played = r.matches.filter((x) => !x.upcoming).length;
+            box.innerHTML = `<div class="card"><h3 style="margin:0 0 4px">Matches of ${esc(p.name)}</h3>
+              <p class="hint" style="margin:0 0 8px">${played} ${played === 1 ? 'match' : 'matches'} played${r.matches.length - played ? `, ${r.matches.length - played} coming up` : ''}. Newest first.</p>
+              ${r.matches.length ? `<ul class="list">${r.matches.map((x) => `<li class="item"><div class="main">
+                <b>${esc(fmtDay(x.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))} · ${esc(range(x.start, x.end))}${x.upcoming ? ' <span class="badge ok">Coming up</span>' : ''}</b>
+                <span class="sub">${esc(x.team)} vs ${esc(x.opponent || 'Open')} · ${x.upcoming ? "playing" : "played"} for ${esc(x.team)}${x.this_cycle ? ' · this cycle' : ''}</span></div>
+                <div class="acts"><a class="btn small" href="${esc(matchUrl(x.date, x.start))}">View squad</a></div></li>`).join('')}</ul>`
+                : '<p class="empty-note">Not in any squad yet.</p>'}</div>`;
+          } catch (x) { box.innerHTML = `<p class="notice bad">${esc(x.message)}</p>`; }
           return;
         }
         if (act === 'p-hist') {
