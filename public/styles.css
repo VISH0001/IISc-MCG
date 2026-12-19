@@ -29,8 +29,8 @@ button { font: inherit; color: inherit; cursor: pointer; min-height: 44px; borde
 :focus-visible { outline: 3px solid #ffd166; outline-offset: 2px; }
 
 /* Header: the ground photo, with frosted "liquid glass" panels on top */
-.hd { color: #fff; background: url(img/banner.jpg) center 62% / cover no-repeat var(--field); }
-.hd-in { min-height: clamp(560px, 46vw, 640px); display: flex; flex-direction: column; justify-content: space-between; gap: 24px; padding-top: 20px; padding-bottom: 20px; }
+.hd { color: #fff; background: url(img/banner.jpg) center 58% / cover no-repeat var(--field); }
+.hd-in { position: relative; min-height: clamp(360px, 31vw, 440px); display: flex; flex-direction: column; justify-content: space-between; gap: 20px; padding-top: 18px; padding-bottom: 18px; }
 .glass {
   position: relative; border-radius: 24px; overflow: hidden;
   background: linear-gradient(135deg, rgba(255,255,255,.26), rgba(255,255,255,.06) 55%, rgba(255,255,255,.12)), rgba(6, 30, 17, .22);
@@ -41,10 +41,10 @@ button { font: inherit; color: inherit; cursor: pointer; min-height: 44px; borde
 .glass::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(120% 70% at 15% 0%, rgba(255,255,255,.28), rgba(255,255,255,0) 60%); }
 .glass > * { position: relative; }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .glass { background: rgba(6, 30, 17, .62); } }
-.brand { align-self: flex-start; max-width: 100%; padding: 16px 22px 18px; text-shadow: 0 1px 10px rgba(0,0,0,.4); background: linear-gradient(135deg, rgba(255,255,255,.22), rgba(255,255,255,.04) 55%, rgba(255,255,255,.1)), rgba(6, 30, 17, .36); }
+.brand { align-self: flex-start; max-width: 100%; padding: 14px 20px 16px; text-shadow: 0 1px 10px rgba(0,0,0,.4); background: linear-gradient(135deg, rgba(255,255,255,.22), rgba(255,255,255,.04) 55%, rgba(255,255,255,.1)), rgba(6, 30, 17, .36); }
 .kicker { margin: 0 0 6px; font-weight: 600; color: #fff; opacity: .92; }
-.hd h1 { font-size: clamp(34px, 6.5vw, 56px); }
-.addr { margin: 8px 0 0; color: rgba(255,255,255,.92); }
+.hd h1 { font-size: clamp(30px, 4.2vw, 48px); }
+.addr { margin: 6px 0 0; color: rgba(255,255,255,.92); }
 .picker { padding: 10px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .chips:empty { display: none; }
@@ -89,11 +89,18 @@ main.wrap { padding-top: 26px; padding-bottom: 40px; }
 .ft strong { color: var(--ink); }
 .ft a { color: inherit; }
 
-@media (max-width: 600px) {
-  .days b { font-size: 22px; }
-  .days small { font-size: 12px; }
-  .brand { padding: 14px 16px 16px; border-radius: 20px; }
+@media (max-width: 700px) {
+  /* Phones: show the whole width of the photo at the top, with the title over the sky,
+     and the dates on a blurred continuation of the photo underneath. */
+  .hd { background: url(img/banner.jpg) top center / 100% auto no-repeat, url(img/banner-blur.jpg) bottom center / cover no-repeat var(--field); }
+  .hd-in { display: block; min-height: 0; padding-top: calc(730 / 1600 * 100% + 12px); padding-bottom: 14px; }
+  .brand { position: absolute; top: 8px; left: 10px; right: auto; max-width: calc(100% - 20px); padding: 7px 12px 8px; border-radius: 14px; }
+  .kicker { font-size: 13px; margin: 0; line-height: 1.3; }
+  .hd h1 { font-size: 23px; }
+  .addr { font-size: 13px; margin-top: 3px; line-height: 1.3; }
   .picker { padding: 6px; border-radius: 20px; }
   .days { gap: 4px; }
-  .days button { border-radius: 14px; }
+  .days button { border-radius: 14px; min-height: 62px; }
+  .days b { font-size: 22px; }
+  .days small { font-size: 12px; }
 }
