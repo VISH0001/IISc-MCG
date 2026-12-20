@@ -158,7 +158,7 @@ function text(v, max, what, required = true) {
 }
 function username(v) {
   const s = typeof v === 'string' ? v.trim() : '';
-  if (!/^[A-Za-z0-9._-]{3,32}$/.test(s)) fail(400, 'Username must be 3–32 letters, numbers, dots, dashes or underscores.');
+  if (!/^[A-Za-z0-9._-]{1,32}$/.test(s)) fail(400, 'Username must be up to 32 letters, numbers, dots, dashes or underscores.');
   return s;
 }
 function password(v) {
