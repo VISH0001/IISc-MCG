@@ -25,6 +25,7 @@
           <a href="/">Schedule</a>
           <a href="/captains">Teams' Captains</a>
           <a href="/rules" aria-current="page">Rules and Guidelines</a>
+          <a href="/help">How to use</a>
           <a href="/login" data-login>Log in</a>
           <a href="/login#signup" data-signup>Captain sign-up</a>
         </nav>
@@ -36,28 +37,29 @@
     </div>
   </header>
   <main class="wrap panel rules" id="rules" hidden>
+    <p class="notice rules-note">These rules will be reviewed after every week (booking cycle), and small changes will be made based on the issues raised. The aim is to get as many members as possible playing, especially new and beginner students.</p>
     <h2>Teams and players</h2>
     <ol start="1">
       <li><b>Gymkhana membership.</b> Every player, including guest players, must be a Gymkhana member.</li>
       <li><b>Guest players.</b> A team can have any number of guest players. The captain books a slot, invites players from their department on the department WhatsApp group, and fills the rest of the team with guest players.</li>
-      <li><b>Merging teams.</b> Teams do not have to merge. Teams that merge can still play under one department's name.</li>
+      <li><b>Merging teams.</b> Teams do not have to merge, as there is no limit on guest players. Teams that merge can still play under one department's name.</li>
     </ol>
 
     <h2>Match limit</h2>
     <ol start="4">
-      <li><b>Most matches a player can play.</b> <span data-limit>In each booking cycle, a player can play only as many matches as the number of slots one team can book in that cycle.</span> This counts every match they play, for their own department or as a guest. When you add a player to your squad, the website tells you if they have already reached this limit. So update your squad before the match, especially if you make last-minute changes.</li>
+      <li><b>Most matches a player can play.</b> <span data-limit>In each booking cycle, a player can play only as many matches as the number of slots one team can book in that cycle.</span> This counts every match they play, for their own department or as a guest. When you add a player to your squad, the booking portal tells you if they have already reached this limit. So update your squad before the match, especially if you make last-minute changes.</li>
     </ol>
 
     <h2>Squads</h2>
     <ol start="5">
-      <li><b>At least 11 players.</b> A team needs at least 11 players to play. If you cannot get 11, cancel your slot at least <span data-hours="cancel_hours">24 hours</span> before the match.</li>
-      <li><b>Squad on the website.</b> Add every player who plays to your squad on the website. Before the match starts, both captains must check that both squads are on the website. If either squad is missing, both captains get the penalty in rule 13.</li>
-      <li><b>Last-minute changes.</b> If your squad changes, update it on the website within <span data-hours="squad_hours">48 hours</span> after the match.</li>
+      <li><b>At least 11 players.</b> A team needs at least 11 players to play. Please do not book a slot unless you expect to be able to get a team together. Doing this again and again will stop you from booking slots for a longer time. If you cannot get 11 players, cancel your slot at least <span data-hours="cancel_hours">24 hours</span> before the match.</li>
+      <li><b>Squad on the booking portal.</b> You must add your full squad on the booking portal before the match. Before the match starts, both captains must check that both squads are on the booking portal. If either squad is missing, both captains get the penalty in rule 13.</li>
+      <li><b>Last-minute changes.</b> If your squad changes, update it on the booking portal within <span data-hours="squad_hours">48 hours</span> after the match.</li>
       <li><b>How to add players.</b>
         <ul>
           <li>Search for the player's name and add them to your squad.</li>
           <li>If the name is not there, register the player with "Register a player". You only need to do this once for each player.</li>
-          <li>From your second match, the website fills in your last match's squad for you. Remove the players who are not playing, add the new ones, and save it for the current match.</li>
+          <li>From your second match, the booking portal fills in your last match's squad for you. Remove the players who are not playing, add the new ones, and save it for the current match.</li>
         </ul>
       </li>
     </ol>
@@ -71,18 +73,18 @@
 
     <h2>Breaking the rules</h2>
     <ol start="12">
-      <li><b>Report it yourself.</b> If any rule is broken, the captain must report it in the group. Some examples are below, but this list is not exhaustive:
+      <li><b>Report it yourself.</b> If any rule is broken, the captain must report it in the group or by WhatsApp message to the convenor. Some common violations are listed below, but this list is not exhaustive:
         <ul>
           <li>Playing someone who has already played the most matches allowed in the booking cycle.</li>
           <li>Playing someone who is not a Gymkhana member, even by mistake.</li>
-          <li>Using a loophole in the booking system, such as entering wrong player names on the website or on CricHeroes.</li>
-          <li>Not adding the squad on the website.</li>
+          <li>Using a loophole in the booking system, such as entering wrong player names on the booking portal or on CricHeroes.</li>
+          <li>Not adding the squad on the booking portal.</li>
         </ul>
       </li>
       <li><b>Penalties for captains.</b>
         <ul>
-          <li><b>Reported within 24 hours after the match:</b> the captain is banned from playing from the end of the match until two weeks after the current booking cycle ends.</li>
-          <li><b>Not reported within 24 hours after the match:</b> the captain is banned from playing from the end of the match until four weeks after the current booking cycle ends.</li>
+          <li><b>Reported within 24 hours after the match:</b> the captain is banned from playing for two weeks. The ban starts straight after the match.</li>
+          <li><b>Not reported within 24 hours after the match:</b> the captain is banned from playing for four weeks. The ban starts straight after the match.</li>
         </ul>
       </li>
       <li><b>Penalty for players.</b> A player who plays more matches than allowed, by giving wrong details or using a loophole, is banned for two weeks.</li>
@@ -106,9 +108,7 @@
       }
       if (Number.isFinite(b.player_limit)) {
         const m = `${b.player_limit} ${b.player_limit === 1 ? 'match' : 'matches'}`;
-        document.querySelector('[data-limit]').textContent = b.player_limit === b.per_team
-          ? `In each booking cycle, a player can play only as many matches as the number of slots one team can book in that cycle (now ${m}).`
-          : `In each booking cycle, a player can play at most ${m}.`;
+        if (b.player_limit !== b.per_team) document.querySelector('[data-limit]').textContent = `In each booking cycle, a player can play at most ${m}.`;
       }
     }).catch(() => {});
     // Only for captains (and admins checking what captains see). Anyone else is sent to log in.

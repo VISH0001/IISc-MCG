@@ -10,6 +10,7 @@ Live site: https://mcg.iisc.workers.dev/
 | --- | --- |
 | `public/index.html`, `public/app.js` | The public schedule anyone can see, 30 days back and 30 days ahead |
 | `public/captains.html` | Teams' Captains: every team with its captain's name, mobile and email |
+| `public/help.html` | How to use the booking portal: sign up, log in, book, add a squad, cancel, alerts (screenshots in `public/img/help/`, from a test copy with made-up names) |
 | `public/login.html` | The single login page for the CEO, admins and captains |
 | `public/dashboard.html`, `public/dashboard.js` | What each role sees after logging in |
 | `public/match.html`, `public/match.js` | One match: both teams, timings and squads; captains pick squads or cancel here |

@@ -369,3 +369,25 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 .imp-list summary { cursor: pointer; }
 .imp-list ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; max-height: 320px; overflow-y: auto; overflow-wrap: anywhere; }
 input[readonly] { background: var(--soft); color: var(--mute); }
+
+/* How to use page */
+.help { max-width: 820px; }
+.help .lead { font-size: 17px; margin-top: 0; }
+.help-toc { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+.help-toc a { padding: 6px 12px; border: 1.5px solid var(--line); border-radius: 999px; text-decoration: none; font-weight: 600; color: var(--ink); background: var(--card); }
+.help section { scroll-margin-top: 12px; }
+.help h2 { font-size: clamp(24px, 4.5vw, 30px); margin: 30px 0 10px; }
+.steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 20px; counter-reset: step; }
+.steps > li { counter-increment: step; }
+.steps > li > p::before { content: counter(step) ". "; font-weight: 700; color: var(--field); }
+.steps p { margin: 0 0 10px; }
+.shot { margin: 0; }
+.shot img { display: block; width: 100%; max-width: 320px; height: auto; border-radius: 14px; border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(16, 40, 70, .12); }
+.rules-note { margin: 0 0 4px; }
+@media print {
+  .menu, .help-toc { display: none; }
+  .help h2 { break-after: avoid; margin-top: 18px; }
+  .steps { gap: 12px; }
+  .steps > li { break-inside: avoid; display: grid; grid-template-columns: 1fr 50mm; column-gap: 8mm; align-items: start; }
+  .shot img { max-width: 50mm; box-shadow: none; }
+}
