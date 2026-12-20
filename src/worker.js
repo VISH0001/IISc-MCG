@@ -1406,15 +1406,25 @@ async function api(request, env, url, ctx = {}) {
         const clash = await slotClash({ weekday: t.weekday, date: t.single ? t.valid_from : null, start, end, except: t.id });
         if (clash) fail(409, clash);
       }
+      // ...and added, with the new times and name, on weekdays that do not have it yet (add_weekdays).
+      const addDays = !slot.single && Array.isArray(body.add_weekdays)
+        ? [...new Set(body.add_weekdays.map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6 && !targets.some((t) => t.weekday === d)) : [];
+      for (const d of addDays) {
+        const clash = await slotClash({ weekday: d, start, end });
+        if (clash) fail(409, clash);
+      }
       await env.DB.batch(targets.flatMap((t) => (!t.single && (!t.valid_from || t.valid_from < now.date)) // it already applied to past dates
         ? [env.DB.prepare('UPDATE slots SET valid_to = ? WHERE id = ?').bind(yesterday, t.id),
           env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label, valid_from) VALUES (?, ?, ?, ?, ?)').bind(t.weekday, start, end, label, now.date)]
-        : [env.DB.prepare('UPDATE slots SET start_time = ?, end_time = ?, label = ? WHERE id = ?').bind(start, end, label, t.id)]));
+        : [env.DB.prepare('UPDATE slots SET start_time = ?, end_time = ?, label = ? WHERE id = ?').bind(start, end, label, t.id)])
+        .concat(addDays.map((d) => env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label, valid_from) VALUES (?, ?, ?, ?, ?)').bind(d, start, end, label, now.date))));
       const what = targets.length > 1
         ? `${[...targets].sort((x, y) => ((x.weekday + 6) % 7) - ((y.weekday + 6) % 7)).map((t) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][t.weekday]).join(', ')} ${t12(slot.start_time)}–${t12(slot.end_time)}${slot.label ? ` (${slot.label})` : ''}`
         : slotName(slot);
-      await act(env, me, 'Changed slot', `${what} → ${t12(start)}–${t12(end)}${label ? ` (${label})` : ''}${slot.single ? '' : `, from ${nice(now.date)}`}`);
-      return json({ ok: true, changed: targets.length });
+      const dn = (d) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d];
+      await act(env, me, 'Changed slot', `${what} → ${t12(start)}–${t12(end)}${label ? ` (${label})` : ''}${slot.single ? '' : `, from ${nice(now.date)}`}`
+        + (addDays.length ? `; also added on ${[...addDays].sort((x, y) => ((x + 6) % 7) - ((y + 6) % 7)).map(dn).join(', ')}` : ''));
+      return json({ ok: true, changed: targets.length, added: addDays.length });
     }
     if (method === 'DELETE') {
       if (started) await env.DB.prepare('UPDATE slots SET valid_to = ? WHERE id = ?').bind(yesterday, id).run();
@@ -2051,7 +2061,30 @@ async function api(request, env, url, ctx = {}) {
     await env.DB.prepare('INSERT INTO bans (user_id, player_id, name, reason, until, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(userId, playerId, name, reason, until, me.id, Date.now()).run();
     await act(env, me, kind, `${name}${until ? ` until ${nice(until)}` : ' with no end date'} · ${reason}`);
-    return json({ ok: true });
+    let removedFrom = 0;
+    if (playerId) {
+      // Squads for matches that have not started yet, up to the ban's last day: the player is taken out, and the
+      // team's captain is told (with how many players are left).
+      const { results: hit } = await env.DB.prepare(`SELECT b.* FROM squad_players sp JOIN bookings b ON b.id = sp.booking_id
+          WHERE sp.player_id = ? AND (b.date > ? OR (b.date = ? AND b.start_time > ?)) AND (? IS NULL OR b.date <= ?)
+          ORDER BY b.date, b.start_time`).bind(playerId, now.date, now.date, now.hm, until, until).all();
+      const pname = name.replace(/ \([^)]*\)$/, '');
+      for (const b of hit) {
+        await env.DB.prepare('DELETE FROM squad_players WHERE booking_id = ? AND player_id = ?').bind(b.id, playerId).run();
+        const { results: left } = await env.DB.prepare('SELECT p.name FROM squad_players sp JOIN players p ON p.id = sp.player_id WHERE sp.booking_id = ? ORDER BY sp.pos').bind(b.id).all();
+        await env.DB.prepare('INSERT INTO squad_history (booking_id, at, user_id, who, role, team, added, removed, players) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(b.id, Date.now(), me.id, `${whoName(me)} (player banned)`, me.role, b.team, '[]', JSON.stringify([pname]), JSON.stringify(left.map((x) => x.name))).run();
+        await act(env, me, 'Removed banned player from squad', `${pname} · ${b.team} · ${when(b.date, b.start_time)} · ${left.length} players left`);
+        if (b.captain_id) {
+          const short = MIN_SQUAD - left.length;
+          await queueAlert(env, b.captain_id, { title: `Banned player removed from your squad: ${b.team}`,
+            body: `${pname} is banned until ${nice(until)}, so they have been taken out of your squad for the match on ${matchWhen(b)}. The squad now has ${left.length} players.${short > 0 ? ` Please add at least ${short} more before the match starts.` : ''}`, url: matchUrl(b) });
+        }
+        removedFrom++;
+      }
+      if (removedFrom) sendSoon(env, ctx);
+    }
+    return json({ ok: true, removed_from: removedFrom });
   }
   if ((m = path.match(/^\/api\/bans\/(\d+)$/)) && method === 'DELETE') {
     needStaff();

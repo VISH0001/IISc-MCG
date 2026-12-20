@@ -526,7 +526,7 @@
     const f = fields(form);
     if (!f.reason.trim()) return toast('Please give a reason.', true);
     if (JSON.parse(form.dataset.target).player_id && !f.until) return toast('Please pick the date the ban ends.', true);
-    run(btn, async () => { await api('/api/bans', { method: 'POST', body: { ...JSON.parse(form.dataset.target), reason: f.reason, until: f.until || null } }); toast('Banned'); refresh(); });
+    run(btn, async () => { const r = await api('/api/bans', { method: 'POST', body: { ...JSON.parse(form.dataset.target), reason: f.reason, until: f.until || null } }); toast(bannedText(r)); refresh(); });
   }
 
   // ---------- staff: bookings ----------
@@ -612,7 +612,7 @@
       const day = all.filter((s) => s.weekday === slotDay);
       // the other days that have a slot at exactly the same time: the change can go to them too
       const sameOn = (s) => WEEK_ORDER.filter((d) => d !== slotDay && all.some((x) => x.weekday === d && x.start === s.start && x.end === s.end));
-      const items = day.map((s) => { const others = sameOn(s); return `<li class="item"><div class="main"><b>${esc(range(s.start, s.end))}</b><span class="sub">${esc(s.label) || 'No name'}${others.length ? ` · also on ${others.length === 6 ? 'every other day' : others.map((d) => WEEKDAYS[d].slice(0, 3)).join(', ')}` : ''}</span></div>
+      const items = day.map((s) => { const others = sameOn(s), missing = WEEK_ORDER.filter((d) => d !== slotDay && !others.includes(d)); return `<li class="item"><div class="main"><b>${esc(range(s.start, s.end))}</b><span class="sub">${esc(s.label) || 'No name'}${others.length ? ` · also on ${others.length === 6 ? 'every other day' : others.map((d) => WEEKDAYS[d].slice(0, 3)).join(', ')}` : ''}</span></div>
         <div class="acts"><button class="btn small" data-act="edit" type="button">Edit</button><button class="btn danger small" data-act="del" data-id="${s.id}" type="button">Delete</button></div>
         <form class="grid-form" data-form="edit" data-id="${s.id}" style="flex:1 1 100%" hidden novalidate>
           <label class="f">Slot name<input name="label" maxlength="40" value="${esc(s.label)}"></label>
@@ -620,6 +620,8 @@
           <label class="f">Ends<input name="end" type="time" value="${esc(s.end === '24:00' ? '00:00' : s.end)}" required></label>
           ${others.length ? `<div style="grid-column:1/-1"><p class="hint" style="margin:0 0 6px">Make the same change to this slot on <button class="btn small" type="button" data-act="also-all">Every day</button></p>
             <div class="checks">${others.map((d) => `<label><input type="checkbox" name="also" value="${d}">${WEEKDAYS[d].slice(0, 3)}</label>`).join('')}</div></div>` : ''}
+          ${missing.length ? `<div style="grid-column:1/-1"><p class="hint" style="margin:0 0 6px">Also add this slot on days that do not have it yet <button class="btn small" type="button" data-act="add-all">All of them</button></p>
+            <div class="checks">${missing.map((d) => `<label><input type="checkbox" name="addday" value="${d}">${WEEKDAYS[d].slice(0, 3)}</label>`).join('')}</div></div>` : ''}
           <button class="btn primary" type="submit">Save</button>
         </form></li>`; }).join('');
       const dayChecks = (name, checked) => `<div class="checks">${WEEK_ORDER.map((d) => `<label><input type="checkbox" name="${name}" value="${d}"${checked(d) ? ' checked' : ''}>${WEEKDAYS[d].slice(0, 3)}</label>`).join('')}</div>`;
@@ -667,6 +669,8 @@
         if (e.target.closest('[data-act="all"]')) { panel.querySelectorAll('input[name="days"]').forEach((c) => (c.checked = true)); return; }
         const alsoAll = e.target.closest('[data-act="also-all"]');
         if (alsoAll) { alsoAll.closest('form').querySelectorAll('input[name="also"]').forEach((c) => (c.checked = true)); return; }
+        const addAll = e.target.closest('[data-act="add-all"]');
+        if (addAll) { addAll.closest('form').querySelectorAll('input[name="addday"]').forEach((c) => (c.checked = true)); return; }
         const del = e.target.closest('[data-act="del"]');
         if (del && confirm('Delete this slot from today onwards? Past dates keep it, and bookings already made stay.')) run(del, async () => { await api(`/api/slots/${del.dataset.id}`, { method: 'DELETE' }); toast('Slot deleted'); refresh(); });
         const dd = e.target.closest('[data-act="del-date"]');
@@ -678,9 +682,10 @@
         const f = fields(form);
         if (kind === 'edit') {
           const weekdays = [...form.querySelectorAll('input[name="also"]:checked')].map((c) => Number(c.value));
+          const add_weekdays = [...form.querySelectorAll('input[name="addday"]:checked')].map((c) => Number(c.value));
           return run(btn, async () => {
-            const r = await api(`/api/slots/${form.dataset.id}`, { method: 'PUT', body: { label: f.label, start: f.start, end: f.end, weekdays } });
-            toast(r.changed > 1 ? `Slot saved on ${r.changed} days` : 'Slot saved'); refresh();
+            const r = await api(`/api/slots/${form.dataset.id}`, { method: 'PUT', body: { label: f.label, start: f.start, end: f.end, weekdays, add_weekdays } });
+            toast(`${r.changed > 1 ? `Slot saved on ${r.changed} days` : 'Slot saved'}${r.added ? `, and added on ${r.added} more ${r.added === 1 ? 'day' : 'days'}` : ''}`); refresh();
           });
         }
         if (kind === 'add') {
@@ -913,6 +918,7 @@
   }
 
   // ---------- staff: bans ----------
+  const bannedText = (r) => r.removed_from ? `Banned, and taken out of ${r.removed_from} upcoming ${r.removed_from === 1 ? 'squad' : 'squads'}. The ${r.removed_from === 1 ? 'captain has' : 'captains have'} been told.` : 'Banned';
   let banKind = 'team';
   const bans = {
     async load() {
@@ -924,7 +930,7 @@
         <span class="sub" style="display:block">${b.until ? `${b.active ? 'Until' : 'Ended'} ${esc(shortDay(b.until))}` : 'No end date'} · banned${b.banned_by ? ' by ' + esc(b.banned_by) : ''} on ${esc(day(b.created_at))}</span></div>
         <div class="acts"><button class="btn small" data-act="unban" data-id="${b.id}" type="button">${b.active ? 'Lift ban' : 'Delete'}</button></div></li>`;
       const active = list.filter((b) => b.active), past = list.filter((b) => !b.active);
-      return `<h2>Bans</h2><p class="hint">A banned team's captain can still log in but cannot book slots. A banned player cannot be picked for matches up to the ban's end date; the ban lifts by itself after it, and captains can pick them again. Captains see player bans, with the reason and end date, in the players list.</p>
+      return `<h2>Bans</h2><p class="hint">A banned team's captain can still log in but cannot book slots. A banned player cannot be picked for matches up to the ban's end date, and is taken out of any squad they are already in for those matches (if the match has not started); their captains are told. The ban lifts by itself after the end date, and captains can pick them again. Captains see player bans, with the reason and end date, in the players list.</p>
         <div class="chooser">${[['team', 'Ban a team'], ['player', 'Ban a player']].map(([k, l]) => `<button type="button" data-kind="${k}" aria-pressed="${k === banKind}">${l}</button>`).join('')}</div>
         <form class="card stack-gap" data-form="ban-new" novalidate>
           ${banKind === 'team' ? `<label class="f">Team<select name="user_id"><option value="">Choose a team</option>${caps.map((c) => `<option value="${c.id}">${esc(c.team || 'Team')} (${esc(c.name || c.email)})</option>`).join('')}</select></label>`
@@ -956,8 +962,8 @@
         if (!f.reason.trim()) return toast('Please give a reason.', true);
         if (banKind === 'player' && !f.until) return toast('Please pick the date the ban ends.', true);
         run(e.target.querySelector('button[type="submit"]'), async () => {
-          await api('/api/bans', { method: 'POST', body: { ...target, reason: f.reason, until: f.until || null } });
-          toast('Banned'); refresh();
+          const r = await api('/api/bans', { method: 'POST', body: { ...target, reason: f.reason, until: f.until || null } });
+          toast(bannedText(r)); refresh();
         });
       };
       panel.onclick = (e) => {

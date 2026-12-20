@@ -53,6 +53,11 @@ Live site: https://mcg.iisc.workers.dev/
 - **Edit a slot on every day at once**: when editing a weekly slot, admins can tick the other days that have a slot at
   the same time (or tap Every day) and the new time and name go to all of them together. If any chosen day would
   overlap another slot, nothing is changed. Past dates keep their old times.
+- **Add an edited slot to other days**: the slot edit form also lists the weekdays that do not have the slot yet;
+  ticked days get it with the new time and name (refused, with nothing changed, if it would overlap a slot there).
+- **Bans and squads**: banning a player takes them out of every squad they are in for matches that have not started,
+  up to the ban's end date; each captain gets an alert saying how many players are left. Squad history shows it.
+- New slots (weekly or one date) can be booked straight away when booking is open and the date is in the cycle.
 - **Change the slot limit at a set time**: admins can schedule a new number of slots per team (and, optionally, matches
   per player) for a date and time. It takes effect by itself at that moment, is logged as "Changed limits as
   scheduled", and can be cancelled or replaced before then. Captains see the coming change on their Book page.
