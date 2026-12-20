@@ -172,6 +172,19 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 .login-card .btn.primary { background: #fff; color: #1d4f86; border-color: #fff; min-height: 48px; font-size: 17px; }
 .login-card .form-error { color: #fff; background: rgba(200,16,46,.85); padding: 8px 12px; border-radius: 10px; }
 .login-card .back { color: #fff; font-weight: 600; }
+.login-card .login-hint { color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,.4); margin: 0; }
+.login-card .linkish { color: #fff; }
+.login-card.wide { width: min(600px, 100%); }
+.choose-step { margin-top: 18px; }
+.role-btn { display: grid; justify-items: start; gap: 2px; width: 100%; min-height: 64px; padding: 10px 16px; text-align: left; white-space: normal; background: rgba(255,255,255,.94); border-color: #fff; color: var(--ink); }
+.role-btn b { font-size: 18px; }
+.role-btn span { font-weight: 500; font-size: 14px; color: var(--mute); }
+.login-card .signup-box { margin-top: 18px; background: var(--card); color: var(--ink); border-radius: 14px; padding: 16px; gap: 14px; }
+.login-card .signup-box label.f { color: var(--ink); text-shadow: none; }
+.login-card .signup-box input, .login-card .signup-box select { background: var(--card); color: var(--ink); border-color: var(--line); }
+.login-card .signup-box input[readonly] { background: var(--soft); }
+.login-card .signup-box .btn.primary { background: var(--field); color: #fff; border-color: var(--field); }
+.login-card .signup-box .form-error { color: var(--red); background: none; padding: 0; }
 
 /* Dashboard */
 .dash-hd { background: linear-gradient(135deg, #d9ebfb, #eef6fd); color: var(--ink); border-bottom: 1px solid var(--line); }
@@ -355,3 +368,4 @@ label.f { display: grid; gap: 4px; font-size: 14px; font-weight: 600; color: var
 .imp-list { border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 14px; background: var(--card); }
 .imp-list summary { cursor: pointer; }
 .imp-list ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; max-height: 320px; overflow-y: auto; overflow-wrap: anywhere; }
+input[readonly] { background: var(--soft); color: var(--mute); }

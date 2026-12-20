@@ -104,6 +104,12 @@ const SCHEMA = [
      sent_at INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 1, first_sent INTEGER NOT NULL, fallback_until INTEGER NOT NULL DEFAULT 0)`,
   // Forgotten usernames asked for, to limit how often (per email and per network address).
   `CREATE TABLE IF NOT EXISTS username_requests (key TEXT NOT NULL, at INTEGER NOT NULL)`,
+  // Logging in by email: a 6-digit code sent to the email, then a short-lived ticket for choosing how to log in
+  // (main admin, admin or captain) or for signing up as a captain.
+  `CREATE TABLE IF NOT EXISTS email_logins (
+     email TEXT PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+     sent_at INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 1, first_sent INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS email_tickets (token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS password_resets (
      user_id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
      sent_at INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 1, first_sent INTEGER NOT NULL)`,
@@ -119,6 +125,7 @@ const NEW_COLUMNS = [
   ['users', 'email_alerts', 'INTEGER NOT NULL DEFAULT 1'],
   ['slots', 'single', 'INTEGER NOT NULL DEFAULT 0'], // 1 = a slot for one date only (valid_from = valid_to = that date)
   ['sessions', 'device', 'TEXT'], ['sessions', 'created_at', 'INTEGER'], // 'mobile' (phone or tablet) or 'computer'
+  ['users', 'player_id', 'INTEGER'], // a captain's own player record
 ];
 
 // ---------- small helpers ----------
@@ -184,7 +191,7 @@ function mobile(v, what = 'mobile number') {
 function email(v, iiscOnly = false) {
   const s = String(v ?? '').trim().toLowerCase();
   if (s.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) fail(400, 'Please enter a valid email address.');
-  if (iiscOnly && !/@iisc\.ac\.in$/.test(s)) fail(400, 'Please enter an IISc email address (ending in @iisc.ac.in).');
+  if (iiscOnly && !isIiscEmail(s)) fail(400, 'Please enter an IISc email address (ending in @iisc.ac.in).');
   return s;
 }
 // Phone or tablet, or computer. The login page says which (it can spot an iPad that looks like a Mac); the browser's own description is the fallback.
@@ -239,7 +246,7 @@ async function currentUser(env, request) {
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
   const tokenHash = await sha256(token);
   const row = await env.DB.prepare(
-    `SELECT u.id, u.username, u.role, u.team, u.phone, u.name, u.email, s.expires_at, s.confirmed FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.username, u.role, u.team, u.phone, u.name, u.email, u.player_id, s.expires_at, s.confirmed FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ? AND s.expires_at > ?`).bind(tokenHash, Date.now()).first();
   if (!row) return null;
   row.tokenHash = tokenHash;
@@ -251,12 +258,14 @@ async function currentUser(env, request) {
   }
   return row;
 }
-const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, team: u.team || '', phone: u.phone || '', name: u.name || '', email: u.email || '' });
+const publicUser = (u) => ({ id: u.id, role: u.role, team: u.team || '', phone: u.phone || '', name: u.name || '', email: u.email || '' });
 const isStaff = (u) => u && (u.role === 'ceo' || u.role === 'admin');
 
 // ---------- activity log ----------
-// How a person is named in logs and histories. The main admin's username is never shown.
-const whoName = (me) => (!me ? 'system' : me.role === 'ceo' ? me.name || 'Main admin' : me.name ? `${me.name} (${me.username})` : me.username);
+// How a person is named in logs and histories: by name (captains with their team). Logins have no usernames to show.
+const whoName = (me) => (!me ? 'system' : me.role === 'ceo' ? me.name || 'Main admin'
+  : me.role === 'captain' ? (me.name ? `${me.name}${me.team ? ` (${me.team})` : ''}` : me.team || me.email || 'Captain')
+  : me.name || me.email || 'Admin');
 async function act(env, me, action, detail = '') {
   try {
     await env.DB.prepare('INSERT INTO activity (at, user_id, username, role, action, detail) VALUES (?, ?, ?, ?, ?, ?)')
@@ -500,7 +509,7 @@ async function sendReminders(env) {
   await ensureDatabase(env);
   const now = istNow(), s = await getSettings(env);
   const { results: all } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.team, b.captain_id, b.created_at, ${SQUAD_SIZE} AS squad,
-      COALESCE(NULLIF(u.name, ''), u.username) AS cap_name, u.phone AS cap_phone,
+      COALESCE(NULLIF(u.name, ''), u.team) AS cap_name, u.phone AS cap_phone,
       (SELECT group_concat(stage) FROM push_sent ps WHERE ps.booking_id = b.id) AS sent
     FROM bookings b LEFT JOIN users u ON u.id = b.captain_id WHERE b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time LIMIT 400`)
     .bind(addDays(now.date, -Math.ceil(s.squad_hours / 24) - 2), addDays(now.date, 2)).all();
@@ -672,20 +681,34 @@ async function backfillHistory(env) {
     env.DB.prepare(`INSERT OR REPLACE INTO settings (name, val) VALUES ('history_backfilled', '1')`),
   ]);
 }
+// Captains now sign up themselves with their IISc email. The captain logins that admins created by hand (with
+// usernames and passwords) are removed once, with their sessions, phone notifications and team bans.
+async function removeHandMadeCaptains(env) {
+  if (await env.DB.prepare(`SELECT 1 AS x FROM settings WHERE name = 'captains_self_signup'`).first()) return;
+  const theirs = `user_id IN (SELECT id FROM users WHERE role = 'captain')`;
+  await env.DB.batch([
+    ...['sessions', 'push_subs', 'login_codes', 'user_history', 'outbox', 'bans'].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE ${theirs}`)),
+    env.DB.prepare(`DELETE FROM users WHERE role = 'captain'`),
+    env.DB.prepare(`INSERT OR REPLACE INTO settings (name, val) VALUES ('captains_self_signup', '1')`),
+  ]);
+}
 async function ensureDatabase(env) {
   if (!env.DB) fail(500, 'The database is not connected yet. Check the Cloudflare build log.');
   if (!schemaReady) {
     schemaReady = env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)))
       .then(() => upgradeBookings(env)).then(() => addMissingColumns(env)).then(() => backfillHistory(env)).then(() => renameMainAdmin(env))
+      .then(() => removeHandMadeCaptains(env))
+      .then(() => env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS users_one_per_email ON users (lower(email), role) WHERE email IS NOT NULL AND email != ''`).run()
+        .catch((e) => console.error('email index not created (two logins of one role share an email?)', e)))
       .catch((e) => { schemaReady = null; throw e; });
   }
   await schemaReady;
-  // First run: create the CEO and the first admin from the INITIAL_PASSWORD secret.
-  const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+  // First run: create the main admin login from the INITIAL_PASSWORD secret.
+  const { n } = await env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'ceo'`).first();
   if (n === 0) {
     if (!env.INITIAL_PASSWORD) return false;
     const now = Date.now();
-    for (const [name, role] of [['CEO', 'ceo'], ['admin1', 'admin']]) {
+    for (const [name, role] of [['CEO', 'ceo']]) {
       const { salt, hash } = await hashPassword(env.INITIAL_PASSWORD);
       await env.DB.prepare(`INSERT OR IGNORE INTO users (username, role, pass_salt, pass_hash, created_at) VALUES (?, ?, ?, ?, ?)`)
         .bind(name, role, salt, hash, now).run();
@@ -827,6 +850,19 @@ async function duplicatePlayer(env, f, exceptId = 0) {
   const what = d.email === f.email ? 'this IISc email' : d.phone === f.phone ? 'this mobile number' : `the SR No. ending ${f.id_number}`;
   return `${d.name} (${d.department}) is already registered with ${what}.`;
 }
+// What changed between a saved player and new details, for the player's history.
+function playerChanges(p, f) {
+  const numLabel = (t) => (t === 'sr' ? 'SR No.' : t === 'gymkhana' ? 'Membership No.' : 'Number');
+  const changes = [];
+  for (const [k, label] of [['name', 'Name'], ['department', 'Department'], ['email', 'Email'], ['phone', 'Mobile']]) {
+    if ((p[k] || '') !== f[k]) changes.push({ field: label, from: p[k] || '', to: f[k] });
+  }
+  if ((p.designation || '') !== f.designation) changes.push({ field: 'Designation', from: DESIGNATIONS[p.designation] || '', to: DESIGNATIONS[f.designation] });
+  if ((p.id_number || '') !== f.id_number || p.id_type !== f.id_type) {
+    changes.push({ field: p.id_type === f.id_type ? numLabel(f.id_type) : `${numLabel(p.id_type)} / ${numLabel(f.id_type)}`, from: p.id_number || '', to: f.id_number });
+  }
+  return changes;
+}
 // How many matches each player is in during the current cycle (optionally leaving out one booking).
 async function playedCounts(env, s, excludeBooking = 0) {
   const r = cycleRange(s);
@@ -891,10 +927,13 @@ async function api(request, env, url, ctx = {}) {
 
   // --- login / logout / me ---
   // ---- Logging in ----
-  // A login whose details are saved: username, then a 6-digit code emailed to its saved email. No password.
-  // A fresh login (no details saved yet): username and the password an admin gave, then it adds its details
-  // (name, IISc email, mobile), checked with a code sent to that email.
-  // If the site cannot send email, the password works instead, so nobody is locked out.
+  // Everyone logs in with their email and a 6-digit code emailed to it. Once the code is right:
+  //  - the main admin's email (the one saved on the main admin login, which only changes in the database) chooses
+  //    Main admin, Admin or Captain;
+  //  - an email added as an admin chooses Admin or Captain;
+  //  - any other IISc email is a captain: logged in straight away if registered, otherwise signed up (player details
+  //    and team name), which registers them as a player and as their team's captain.
+  // The main admin can also log in with the password, for when the site cannot send email.
   const loginKeys = async (name) => {
     const ip = request.headers.get('cf-connecting-ip') || 'unknown', since = Date.now() - 15 * 60 * 1000;
     const keys = ['u:' + name.toLowerCase(), 'ip:' + ip];
@@ -907,10 +946,10 @@ async function api(request, env, url, ctx = {}) {
     ...keys.map((k) => env.DB.prepare('INSERT INTO login_failures (fail_key, at) VALUES (?, ?)').bind(k, Date.now())),
     env.DB.prepare('DELETE FROM login_failures WHERE at < ?').bind(Date.now() - 86400000),
   ]);
-  const maskMail = (m) => m.replace(/^(.)(.*)(@.*)$/, (_, a, b2, c) => a + '*'.repeat(Math.min(Math.max(b2.length, 2), 6)) + c);
-  // A new login session. A login with saved details is ready at once (no details screen) and keeps at most
-  // one phone/tablet and one computer logged in: the older one on the same kind of device is logged out.
-  const newSession = async (user, device, readyNow, keys) => {
+  // A new login session. A login with its name and mobile saved is ready at once; one without (an admin's first
+  // login) asks for them first. Each login keeps at most one phone/tablet and one computer logged in.
+  const newSession = async (user, device, keys) => {
+    const readyNow = !!(user.name && user.phone);
     const token = hex(crypto.getRandomValues(new Uint8Array(32))), th = await sha256(token);
     const stmts = [
       env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, confirmed, device, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -923,77 +962,179 @@ async function api(request, env, url, ctx = {}) {
       env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 0 AND COALESCE(created_at, 0) < ?').bind(user.id, th, Date.now() - 15 * 60000),
     );
     await env.DB.batch(stmts);
-    return cookieHeader(token, SESSION_DAYS * 86400);
+    return { cookie: cookieHeader(token, SESSION_DAYS * 86400), confirmed: readyNow };
   };
-  if (path === '/api/login/start' && method === 'POST') {
+  const loggedIn = async (user, body, keys, ticketHash) => {
+    const { cookie, confirmed } = await newSession(user, deviceOf(request, body.device), keys);
+    if (ticketHash) await env.DB.prepare('DELETE FROM email_tickets WHERE token_hash = ? OR expires_at < ?').bind(ticketHash, Date.now()).run();
+    return json({ done: true, role: user.role, confirmed }, 200, { 'set-cookie': cookie });
+  };
+  const mainAdmin = () => env.DB.prepare(`SELECT * FROM users WHERE role = 'ceo' ORDER BY id LIMIT 1`).first();
+  // The logins that use an email, and the ways it can log in.
+  const loginsFor = async (mail) => {
+    const { results } = await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ? ORDER BY id').bind(mail).all();
+    const ceo = results.find((u) => u.role === 'ceo'), admin = results.find((u) => u.role === 'admin'), captain = results.find((u) => u.role === 'captain');
+    return { ceo, admin, captain, roles: [...(ceo ? ['ceo', 'admin'] : admin ? ['admin'] : []), 'captain'] };
+  };
+  // What signing up shows: the player record already saved with this email (if any) and the departments.
+  const signupInfo = async (mail) => {
+    const p = await env.DB.prepare('SELECT name, department, email, phone, designation, id_type, id_number FROM players WHERE lower(email) = ?').bind(mail).first();
+    return { signup: true, email: mail, player: p || null, departments: await departmentNames(env), iisc: isIiscEmail(mail) };
+  };
+  const ticketFrom = async (body) => {
+    const t = typeof body.ticket === 'string' && /^[a-f0-9]{64}$/.test(body.ticket) ? body.ticket : '';
+    const th = t && await sha256(t);
+    const row = th && await env.DB.prepare('SELECT email, expires_at FROM email_tickets WHERE token_hash = ?').bind(th).first();
+    if (!row || row.expires_at < Date.now()) fail(400, 'This page has timed out. Please enter your email again.', { restart: true });
+    return { email: row.email, hash: th };
+  };
+  // Asking for a code. Without an @: the main admin's password login.
+  if (path === '/api/auth/start' && method === 'POST') {
     if (!ready) fail(503, 'Setup is not finished: add the INITIAL_PASSWORD secret in Cloudflare, then try again.');
     const body = await readBody(request);
-    const name = typeof body.username === 'string' ? body.username.trim() : '';
-    if (!name) fail(400, 'Please enter your username.');
-    const keys = await loginKeys(name);
-    const user = await env.DB.prepare('SELECT id, username, name, email FROM users WHERE username = ?').bind(name).first();
-    if (!user) { await noteFail(keys); fail(401, 'There is no login with that username.'); }
-    if (!user.email) return json({ mode: 'password', first: true });
-    if (!emailReady(env)) return json({ mode: 'password', note: 'Email codes are not working right now, so please log in with your password.' });
-    const prev = await env.DB.prepare('SELECT * FROM login_codes WHERE user_id = ?').bind(user.id).first();
-    const now = Date.now(), fresh = !prev || now - prev.first_sent > HOUR;
+    const raw = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!raw) fail(400, 'Please enter your IISc email.');
+    const ceo = await mainAdmin();
+    if (!raw.includes('@')) {
+      if (ceo && raw === ceo.username.toLowerCase()) return json({ mode: 'password' });
+      fail(400, 'Please enter your IISc email (ending in iisc.ac.in).');
+    }
+    const mail = email(raw);
+    const ceoMail = !!(ceo && ceo.email && ceo.email.toLowerCase() === mail);
+    if (!ceoMail && !isIiscEmail(mail)) fail(400, 'Please use your IISc email (ending in iisc.ac.in).');
+    if (!emailReady(env)) {
+      if (ceoMail) return json({ mode: 'password', note: 'Email codes are not working right now, so please log in with your password.' });
+      fail(503, 'Logging in is not available right now because the site cannot send emails. Please try again later.');
+    }
+    const prev = await env.DB.prepare('SELECT * FROM email_logins WHERE email = ?').bind(mail).first();
+    const at = Date.now(), fresh = !prev || at - prev.first_sent > HOUR;
     // Asked again within 30 seconds: the code already sent still works.
-    if (prev && now - prev.sent_at < 30000 && now < prev.expires_at) return json({ mode: 'code', sent_to: maskMail(user.email), note: 'A code was just sent. Please check your email.' });
+    if (prev && at - prev.sent_at < 30000 && at < prev.expires_at) return json({ mode: 'code', sent_to: mail, note: 'A code was just sent. Please check your email.' });
     if (!fresh && prev.sends >= 5) fail(429, 'Too many codes asked for. Please try again in an hour.');
+    const ip = 'code-ip:' + (request.headers.get('cf-connecting-ip') || 'unknown');
+    const { n: byIp } = await env.DB.prepare('SELECT COUNT(*) AS n FROM username_requests WHERE key = ? AND at > ?').bind(ip, at - HOUR).first();
+    if (byIp >= 30) fail(429, 'Too many codes asked for from this network. Please try again in an hour.');
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO username_requests (key, at) VALUES (?, ?)').bind(ip, at),
+      env.DB.prepare('DELETE FROM username_requests WHERE at < ?').bind(at - 86400000),
+    ]);
     const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
     const salt = b64e(crypto.getRandomValues(new Uint8Array(16)));
     try {
-      await sendEmail(env, user.email, `Your IISc MCG login code: ${code}`,
-        `${user.name ? `Hi ${user.name.split(' ')[0]},\n\n` : ''}Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to log in as ${user.username}.\n\nIf you did not try to log in, you can ignore this email.\n\n— IISc Main Cricket Ground booking site`);
+      await sendEmail(env, mail, `Your IISc MCG code: ${code}`,
+        `Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to log in or sign up.\n\nIf you did not ask for this, you can ignore this email.\n\n— IISc Main Cricket Ground booking site`);
       await noteEmail(env, true);
     } catch (e) {
-      // The code could not be emailed: allow the password for the next 15 minutes instead.
       await noteEmail(env, false, e.message);
-      await env.DB.prepare(`INSERT INTO login_codes (user_id, code_hash, salt, expires_at, sent_at, first_sent, fallback_until) VALUES (?, '', '', 0, 0, ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET fallback_until = excluded.fallback_until`).bind(user.id, now, now + 15 * 60000).run();
-      return json({ mode: 'password', note: 'We could not email your code, so please log in with your password this time.' });
+      if (ceoMail) return json({ mode: 'password', note: 'We could not email your code, so please log in with your password this time.' });
+      fail(502, 'We could not email your code. Please try again in a few minutes.');
     }
-    await env.DB.prepare('INSERT OR REPLACE INTO login_codes (user_id, code_hash, salt, expires_at, tries, sent_at, sends, first_sent, fallback_until) VALUES (?, ?, ?, ?, 0, ?, ?, ?, 0)')
-      .bind(user.id, await sha256(code + salt), salt, now + 10 * 60000, now, fresh ? 1 : prev.sends + 1, fresh ? now : prev.first_sent).run();
-    return json({ mode: 'code', sent_to: maskMail(user.email) });
+    await env.DB.prepare('INSERT OR REPLACE INTO email_logins (email, code_hash, salt, expires_at, tries, sent_at, sends, first_sent) VALUES (?, ?, ?, ?, 0, ?, ?, ?)')
+      .bind(mail, await sha256(code + salt), salt, at + 10 * 60000, at, fresh ? 1 : prev.sends + 1, fresh ? at : prev.first_sent).run();
+    return json({ mode: 'code', sent_to: mail });
   }
-  if (path === '/api/login/code' && method === 'POST') {
+  // The code from the email. Then: logged in (a registered captain), or a choice of how to log in, or sign-up.
+  if (path === '/api/auth/verify' && method === 'POST') {
     const body = await readBody(request);
-    const name = typeof body.username === 'string' ? body.username.trim() : '';
-    if (!name) fail(400, 'Please enter your username.');
-    const keys = await loginKeys(name);
-    const user = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(name).first();
-    const r = user && await env.DB.prepare('SELECT * FROM login_codes WHERE user_id = ?').bind(user.id).first();
-    if (!r || !r.code_hash) fail(400, 'Please ask for a code first.');
+    const mail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!mail) fail(400, 'Please enter your IISc email.');
+    const keys = await loginKeys(mail);
+    const r = await env.DB.prepare('SELECT * FROM email_logins WHERE email = ?').bind(mail).first();
+    if (!r) fail(400, 'Please ask for a code first.');
     if (Date.now() > r.expires_at) fail(400, 'That code has expired. Tap "Send a new code".');
     if (r.tries >= 5) fail(429, 'Too many wrong codes. Tap "Send a new code".');
     const code = String(body.code ?? '').replace(/\s/g, '');
     if (!/^\d{6}$/.test(code) || !sameString(await sha256(code + r.salt), r.code_hash)) {
-      await env.DB.prepare('UPDATE login_codes SET tries = tries + 1 WHERE user_id = ?').bind(user.id).run();
+      await env.DB.prepare('UPDATE email_logins SET tries = tries + 1 WHERE email = ?').bind(mail).run();
       await noteFail(keys);
       fail(400, `That code is not right. ${4 - r.tries > 0 ? `${4 - r.tries} ${4 - r.tries === 1 ? 'try' : 'tries'} left.` : 'Tap "Send a new code".'}`);
     }
-    await env.DB.prepare('DELETE FROM login_codes WHERE user_id = ?').bind(user.id).run();
-    const cookie = await newSession(user, deviceOf(request, body.device), true, keys);
-    return json({ user: publicUser(user), confirmed: true }, 200, { 'set-cookie': cookie });
+    await env.DB.prepare('DELETE FROM email_logins WHERE email = ?').bind(mail).run();
+    const { roles, captain } = await loginsFor(mail);
+    if (roles.length === 1 && captain) return loggedIn(captain, body, keys);
+    const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+    await env.DB.prepare('INSERT INTO email_tickets (token_hash, email, expires_at) VALUES (?, ?, ?)').bind(await sha256(token), mail, Date.now() + 30 * 60000).run();
+    if (roles.length === 1) return json({ ticket: token, ...(await signupInfo(mail)) });
+    return json({ ticket: token, choose: roles, captain_registered: !!captain });
   }
-  // Password: for a fresh login, or when the site could not email a code.
+  // Main admin, admin or captain, for an email that can log in more than one way.
+  if (path === '/api/auth/choose' && method === 'POST') {
+    const body = await readBody(request);
+    const t = await ticketFrom(body);
+    const keys = ['u:' + t.email];
+    const { roles, ceo, admin, captain } = await loginsFor(t.email);
+    if (!roles.includes(body.role)) fail(403, 'You cannot log in that way.');
+    if (body.role === 'ceo') return loggedIn(ceo, body, keys, t.hash);
+    if (body.role === 'admin') {
+      let a = admin;
+      if (!a) { // the main admin acting as an admin: their admin login is made the first time
+        await env.DB.prepare(`INSERT INTO users (username, role, name, email, phone, pass_salt, pass_hash, created_at, created_by) VALUES (?, 'admin', ?, ?, ?, '', '', ?, ?)`)
+          .bind('admin:' + t.email, ceo.name, t.email, ceo.phone, Date.now(), ceo.id).run();
+        a = await env.DB.prepare(`SELECT * FROM users WHERE username = ?`).bind('admin:' + t.email).first();
+      }
+      return loggedIn(a, body, keys, t.hash);
+    }
+    if (captain) return loggedIn(captain, body, keys, t.hash);
+    return json({ ticket: body.ticket, ...(await signupInfo(t.email)) });
+  }
+  // Signing up as a captain: player details (filled in from the player record if there is one) and the team name.
+  // Registers the person as a player (or updates their record) and as the team's captain, and logs them in.
+  if (path === '/api/auth/signup' && method === 'POST') {
+    const body = await readBody(request);
+    const t = await ticketFrom(body);
+    const keys = ['u:' + t.email];
+    const { captain } = await loginsFor(t.email);
+    if (captain) return loggedIn(captain, body, keys, t.hash);
+    if (!isIiscEmail(t.email)) fail(400, 'Captains sign up with an IISc email (ending in iisc.ac.in).');
+    const team = text(body.team, 60, 'your team name');
+    const taken = await env.DB.prepare(`SELECT name, team FROM users WHERE role = 'captain' AND lower(team) = lower(?)`).bind(team).first();
+    if (taken) fail(409, `${taken.team} already has a captain${taken.name ? ` (${taken.name})` : ''}. Please use another team name, or ask an admin if this needs to change.`);
+    const f = await playerFields(env, { ...body, email: t.email });
+    const old = await env.DB.prepare('SELECT * FROM players WHERE lower(email) = ?').bind(t.email).first();
+    const dupMsg = await duplicatePlayer(env, f, old ? old.id : 0);
+    if (dupMsg) fail(409, `${dupMsg} If that is you, please ask an admin to correct the player record.`);
+    const uname = 'captain:' + t.email, at = Date.now();
+    const addUser = env.DB.prepare(`INSERT INTO users (username, role, team, name, email, phone, pass_salt, pass_hash, created_at, player_id)
+        VALUES (?, 'captain', ?, ?, ?, ?, '', '', ?, (SELECT id FROM players WHERE lower(email) = ?))`).bind(uname, team, f.name, t.email, f.phone, at, t.email);
+    try {
+      await env.DB.batch(old ? [
+        env.DB.prepare('UPDATE players SET name = ?, department = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ? WHERE id = ?')
+          .bind(f.name, f.department, f.phone, f.designation, f.id_type, f.id_number, at, old.id),
+        addUser,
+      ] : [
+        env.DB.prepare(`INSERT INTO players (name, department, email, phone, designation, id_type, id_number, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, at),
+        addUser,
+        env.DB.prepare('UPDATE players SET created_by = (SELECT id FROM users WHERE username = ?) WHERE lower(email) = ?').bind(uname, t.email),
+      ]);
+    } catch (e) {
+      if (/UNIQUE/i.test(String(e))) fail(409, 'Someone with this email, mobile number or SR No. is already registered. Please ask an admin.');
+      throw e;
+    }
+    const user = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(uname).first();
+    const pc = old ? playerChanges(old, f) : [];
+    await env.DB.batch([
+      old ? (pc.length ? playerHistory(env, user, old.id, 'Edited by the player at captain sign-up', pc) : null) : playerHistory(env, user, user.player_id, 'Added (captain sign-up)'),
+      env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(user.id, at, user.id, whoName(user), 'captain', 'Signed up as captain', JSON.stringify([
+          { field: 'Team', from: '', to: team }, { field: 'Name', from: '', to: f.name }, { field: 'Email', from: '', to: t.email }, { field: 'Mobile', from: '', to: f.phone }])),
+    ].filter(Boolean));
+    await act(env, user, 'Signed up as captain', `${team} · ${f.name}${old ? ' (already a registered player)' : ' (also registered as a player)'}`);
+    return loggedIn(user, body, keys, t.hash);
+  }
+  // The main admin's password (only the main admin login has one).
   if (path === '/api/login' && method === 'POST') {
     if (!ready) fail(503, 'Setup is not finished: add the INITIAL_PASSWORD secret in Cloudflare, then try again.');
     const body = await readBody(request);
-    const name = typeof body.username === 'string' ? body.username.trim() : '';
+    const name = typeof body.username === 'string' ? body.username.trim() : typeof body.email === 'string' ? body.email.trim() : '';
     const pw = typeof body.password === 'string' ? body.password : '';
-    if (!name || !pw) fail(400, 'Please enter your username and password.');
+    if (!name || !pw) fail(400, 'Please enter your password.');
     const keys = await loginKeys(name);
-    const user = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(name).first();
-    if (user && user.email && emailReady(env)) {
-      const r = await env.DB.prepare('SELECT fallback_until FROM login_codes WHERE user_id = ?').bind(user.id).first();
-      if (!r || r.fallback_until < Date.now()) fail(400, 'This login uses a code sent to your email. Go back and tap Continue to get one.');
-    }
-    const check = await hashPassword(pw, user ? user.pass_salt : undefined);
-    if (!user || !sameString(check.hash, user.pass_hash)) { await noteFail(keys); fail(401, 'Wrong username or password.'); }
-    const cookie = await newSession(user, deviceOf(request, body.device), !!user.email, keys);
-    return json({ user: publicUser(user), confirmed: !!user.email }, 200, { 'set-cookie': cookie });
+    const ceo = await mainAdmin();
+    const match = ceo && (name.toLowerCase() === ceo.username.toLowerCase() || (ceo.email && name.toLowerCase() === ceo.email.toLowerCase()));
+    const check = await hashPassword(pw, match ? ceo.pass_salt : undefined);
+    if (!match || !sameString(check.hash, ceo.pass_hash)) { await noteFail(keys); fail(401, 'Wrong password.'); }
+    return loggedIn(ceo, body, keys);
   }
   if (path === '/api/logout' && method === 'POST') {
     const token = getCookie(request, COOKIE);
@@ -1003,60 +1144,43 @@ async function api(request, env, url, ctx = {}) {
   if (path === '/api/me' && method === 'GET') {
     if (!me) return json({ user: null });
     const ban = me.role === 'captain' ? await teamBan(env, me.id, now.date) : null;
-    return json({ user: publicUser(me), confirmed: !!me.confirmed, ban, code_needed: needsCode(env, me), iisc_only: me.role !== 'ceo' });
+    const player = me.role === 'captain' && me.player_id
+      ? await env.DB.prepare('SELECT id, name, department, email, phone, designation, id_type, id_number FROM players WHERE id = ?').bind(me.player_id).first() : null;
+    return json({ user: publicUser(me), confirmed: !!me.confirmed, ban, player });
   }
-  // Send a 6-digit code to the email the captain or admin entered. The login only completes once it is typed in.
-  if (path === '/api/me/code' && method === 'POST') {
-    if (!me) fail(401, 'Please log in.');
-    if (!needsCode(env, me)) fail(400, 'No code is needed.');
-    const body = await readBody(request);
-    const mail = email(body.email);
-    if (!isIiscEmail(mail)) fail(400, 'Please use your IISc email (ending in iisc.ac.in).');
-    const prev = await env.DB.prepare('SELECT * FROM email_codes WHERE token_hash = ?').bind(me.tokenHash).first();
-    const fresh = !prev || Date.now() - prev.first_sent > HOUR;
-    if (prev && Date.now() - prev.sent_at < 30000) fail(429, 'A code was just sent. Please wait 30 seconds before asking for another.');
-    if (!fresh && prev.sends >= 5) fail(429, 'Too many codes asked for. Please try again in an hour.');
-    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
-    const at = Date.now();
-    try {
-      await sendEmail(env, mail, `Your IISc MCG login code: ${code}`,
-        `Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to finish logging in as ${me.username}.\n\nIf you did not try to log in, you can ignore this email.\n\n— IISc Main Cricket Ground booking site`);
-    } catch (e) { fail(502, `The code could not be emailed: ${e.message}`); }
-    await env.DB.prepare(`INSERT OR REPLACE INTO email_codes (token_hash, email, code_hash, expires_at, tries, sent_at, sends, first_sent) VALUES (?, ?, ?, ?, 0, ?, ?, ?)`)
-      .bind(me.tokenHash, mail, await sha256(code + me.tokenHash), at + 10 * 60000, at, fresh ? 1 : prev.sends + 1, fresh ? at : prev.first_sent).run();
-    return json({ ok: true, sent_to: mail });
-  }
-  // Name, email and mobile: asked on the first login, and shown for confirming on each new login.
+  // Your details. The email is how you log in, so it stays as it is. Admins and the main admin: name and mobile.
+  // Captains: their player details too (name, department, designation, number, mobile).
   if (path === '/api/me/profile' && method === 'POST') {
     if (!me) fail(401, 'Please log in.');
     const body = await readBody(request);
-    const name = text(body.name, 60, 'your name');
-    if (name.length < 2) fail(400, 'Please enter your full name.');
-    const mail = email(body.email), phone = mobile(body.phone);
-    const emailChanged = mail !== (me.email || '');
-    if (me.role !== 'ceo' && !isIiscEmail(mail)) fail(400, 'Please use your IISc email (ending in iisc.ac.in).');
-    // A new login, or a new email: the code sent to that email must be entered first.
-    if (needsCode(env, me) && (!me.confirmed || emailChanged)) {
-      const c = await env.DB.prepare('SELECT * FROM email_codes WHERE token_hash = ?').bind(me.tokenHash).first();
-      const code = String(body.code ?? '').replace(/\s/g, '');
-      if (!c || c.email !== mail) fail(400, `We need to check ${mail}. Tap "Send code" and enter the code from the email.`, { code_required: true });
-      if (Date.now() > c.expires_at) fail(400, 'That code has expired. Please ask for a new one.', { code_required: true });
-      if (c.tries >= 5) fail(429, 'Too many wrong codes. Please ask for a new one.', { code_required: true });
-      if (!/^\d{6}$/.test(code) || !sameString(await sha256(code + me.tokenHash), c.code_hash)) {
-        await env.DB.prepare('UPDATE email_codes SET tries = tries + 1 WHERE token_hash = ?').bind(me.tokenHash).run();
-        fail(400, `That code is not right. ${4 - c.tries > 0 ? `${4 - c.tries} ${4 - c.tries === 1 ? 'try' : 'tries'} left.` : 'Please ask for a new one.'}`, { code_required: true });
-      }
+    let name, phone, player = null, pc = [];
+    if (me.role === 'captain' && me.player_id) {
+      player = await env.DB.prepare('SELECT * FROM players WHERE id = ?').bind(me.player_id).first();
+    }
+    if (player) {
+      const f = await playerFields(env, { ...body, email: player.email });
+      const dupMsg = await duplicatePlayer(env, f, player.id);
+      if (dupMsg) fail(409, `${dupMsg} If that is you, please ask an admin to correct the player record.`);
+      pc = playerChanges(player, f);
+      name = f.name; phone = f.phone; player.next = f;
+    } else {
+      name = text(body.name, 60, 'your name');
+      if (name.length < 2) fail(400, 'Please enter your full name.');
+      phone = mobile(body.phone);
     }
     const changes = [];
-    for (const [label, from, to] of [['Name', me.name || '', name], ['Email', me.email || '', mail], ['Mobile', me.phone || '', phone]]) if (from !== to) changes.push({ field: label, from, to });
+    for (const [label, from, to] of [['Name', me.name || '', name], ['Mobile', me.phone || '', phone]]) if (from !== to) changes.push({ field: label, from, to });
     const stmts = [
-      env.DB.prepare('UPDATE users SET name = ?, email = ?, phone = ? WHERE id = ?').bind(name, mail, phone, me.id),
+      env.DB.prepare('UPDATE users SET name = ?, phone = ? WHERE id = ?').bind(name, phone, me.id),
       env.DB.prepare('UPDATE sessions SET confirmed = 1 WHERE token_hash = ?').bind(me.tokenHash),
-      env.DB.prepare('DELETE FROM email_codes WHERE token_hash = ?').bind(me.tokenHash),
     ];
-    const newPerson = emailChanged && !!me.email;
-    // Everyone (captains, admins and the CEO): one login on a phone or tablet and one on a computer. A newer login
-    // on the same kind of device logs out the older one (logins from before this rule have no device and are logged out too).
+    if (player && pc.length) {
+      const f = player.next;
+      stmts.push(env.DB.prepare('UPDATE players SET name = ?, department = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ? WHERE id = ?')
+        .bind(f.name, f.department, f.phone, f.designation, f.id_type, f.id_number, Date.now(), player.id));
+      stmts.push(playerHistory(env, { ...me, name }, player.id, 'Edited by the player (as captain)', pc));
+    }
+    // One login on a phone or tablet and one on a computer: confirming here logs out the older one of the same kind.
     if (!me.confirmed) {
       const dev = (await env.DB.prepare('SELECT device FROM sessions WHERE token_hash = ?').bind(me.tokenHash).first())?.device || 'computer';
       stmts.push(
@@ -1065,93 +1189,17 @@ async function api(request, env, url, ctx = {}) {
       );
     }
     if (changes.length) stmts.push(env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(me.id, Date.now(), me.id, whoName({ ...me, name }), me.role, me.name ? (newPerson ? 'Changed details (new email)' : 'Changed details') : 'Added details', JSON.stringify(changes)));
-    // A new email means a new person on this login: log out everywhere else and drop the old phones' notifications.
-    if (newPerson) stmts.push(
-      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(me.id, me.tokenHash),
-      env.DB.prepare('DELETE FROM push_subs WHERE user_id = ?').bind(me.id),
-    );
-    await env.DB.batch(stmts);
-    if (changes.length) await act(env, { ...me, name }, me.name ? 'Updated own details' : 'Added own details', changes.map((c) => `${c.field}: ${c.from || '(none)'} → ${c.to}`).join(' · ') + (newPerson ? ' · logged out on other devices' : ''));
-    return json({ ok: true, user: publicUser({ ...me, name, email: mail, phone }), logged_out_others: newPerson });
-  }
-  // --- forgot password: a code goes to the email saved on the login; with it, a new password can be set ---
-  // Logins that never saved their details (no email yet) cannot do this: an admin sets a new password for them.
-  const maskEmail = (m) => m.replace(/^(.)(.*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(Math.max(b.length, 2), 6)) + c);
-  if (path === '/api/password/forgot' && method === 'POST') {
-    const body = await readBody(request);
-    const name = typeof body.username === 'string' ? body.username.trim() : '';
-    const u = name && await env.DB.prepare('SELECT id, username, role, name, email FROM users WHERE username = ?').bind(name).first();
-    if (!u) fail(404, 'There is no login with that username.');
-    if (!u.email) fail(400, 'This login has no saved details yet, so its password cannot be reset by email. Please ask an admin to set a new password.');
-    if (!emailReady(env)) fail(503, 'Password reset by email is not available right now. Please ask an admin to set a new password.');
-    const prev = await env.DB.prepare('SELECT * FROM password_resets WHERE user_id = ?').bind(u.id).first();
-    const fresh = !prev || Date.now() - prev.first_sent > HOUR;
-    if (prev && Date.now() - prev.sent_at < 30000) fail(429, 'A code was just sent. Please wait 30 seconds before asking for another.');
-    if (!fresh && prev.sends >= 5) fail(429, 'Too many codes asked for. Please try again in an hour.');
-    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
-    const salt = b64e(crypto.getRandomValues(new Uint8Array(16))), at = Date.now();
-    try {
-      await sendEmail(env, u.email, `Your IISc MCG password reset code: ${code}`,
-        `${u.name ? `Hi ${u.name.split(' ')[0]},\n\n` : ''}Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to set a new password for your login (username: ${u.username}).\n\nIf you did not ask for this, you can ignore this email. Your password stays the same.\n\n— IISc Main Cricket Ground booking site`);
-    } catch (e) { fail(502, `The code could not be emailed: ${e.message}`); }
-    await env.DB.prepare('INSERT OR REPLACE INTO password_resets (user_id, code_hash, salt, expires_at, tries, sent_at, sends, first_sent) VALUES (?, ?, ?, ?, 0, ?, ?, ?)')
-      .bind(u.id, await sha256(code + salt), salt, at + 10 * 60000, at, fresh ? 1 : prev.sends + 1, fresh ? at : prev.first_sent).run();
-    return json({ ok: true, sent_to: maskEmail(u.email) });
-  }
-  // Forgot username: the usernames saved with an email are sent to that email. The reply never says whether
-  // the email was found, so nobody can use this to find out who has a login.
-  if (path === '/api/username/forgot' && method === 'POST') {
-    const body = await readBody(request);
-    const mail = email(body.email);
-    const ip = request.headers.get('cf-connecting-ip') || 'unknown', since = Date.now() - HOUR;
-    const [{ n: byMail }, { n: byIp }] = await Promise.all(['e:' + mail, 'ip:' + ip].map((k) =>
-      env.DB.prepare('SELECT COUNT(*) AS n FROM username_requests WHERE key = ? AND at > ?').bind(k, since).first()));
-    if (byMail >= 3 || byIp >= 10) fail(429, 'Too many requests. Please try again in an hour.');
-    await env.DB.batch([
-      env.DB.prepare('INSERT INTO username_requests (key, at) VALUES (?, ?), (?, ?)').bind('e:' + mail, Date.now(), 'ip:' + ip, Date.now()),
-      env.DB.prepare('DELETE FROM username_requests WHERE at < ?').bind(Date.now() - 86400000),
-    ]);
-    if (!emailReady(env)) fail(503, 'This is not available right now. Please ask an admin for your username.');
-    const { results: logins } = await env.DB.prepare('SELECT username, name, role, team FROM users WHERE lower(email) = ? ORDER BY id').bind(mail).all();
-    if (logins.length) {
-      const first = logins[0].name ? `Hi ${logins[0].name.split(' ')[0]},\n\n` : '';
-      const list = logins.map((u) => `${u.username}${u.role === 'captain' && u.team ? ` (team ${u.team})` : ''}`);
-      const text = list.length === 1 ? `The username for your login is: ${list[0]}` : `These logins use this email:\n${list.map((x) => `• ${x}`).join('\n')}`;
-      try {
-        await sendEmail(env, mail, 'Your IISc MCG username', `${first}${text}\n\nUse it on the login page of the IISc Main Cricket Ground booking site. If you have also forgotten your password, tap "Forgot password?" there.\n\nIf you did not ask for this, you can ignore this email.\n\n— IISc Main Cricket Ground booking site`);
-      } catch (e) { fail(502, `The email could not be sent: ${e.message}`); }
-    }
-    return json({ ok: true });
-  }
-  if (path === '/api/password/reset' && method === 'POST') {
-    const body = await readBody(request);
-    const name = typeof body.username === 'string' ? body.username.trim() : '';
-    const u = name && await env.DB.prepare('SELECT id, username, role, name FROM users WHERE username = ?').bind(name).first();
-    const r = u && await env.DB.prepare('SELECT * FROM password_resets WHERE user_id = ?').bind(u.id).first();
-    if (!r) fail(400, 'Please ask for a code first.');
-    if (Date.now() > r.expires_at) fail(400, 'That code has expired. Please ask for a new one.');
-    if (r.tries >= 5) fail(429, 'Too many wrong codes. Please ask for a new one.');
-    const code = String(body.code ?? '').replace(/\s/g, '');
-    if (!/^\d{6}$/.test(code) || !sameString(await sha256(code + r.salt), r.code_hash)) {
-      await env.DB.prepare('UPDATE password_resets SET tries = tries + 1 WHERE user_id = ?').bind(u.id).run();
-      fail(400, `That code is not right. ${4 - r.tries > 0 ? `${4 - r.tries} ${4 - r.tries === 1 ? 'try' : 'tries'} left.` : 'Please ask for a new one.'}`);
-    }
-    const { salt, hash } = await hashPassword(password(body.password));
-    // New password: every device is logged out, so log in again with it.
-    await env.DB.batch([
-      env.DB.prepare('UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?').bind(salt, hash, u.id),
-      env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(u.id),
-      env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?').bind(u.id),
-      env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .bind(u.id, Date.now(), u.id, whoName(u), u.role, 'Reset password by email', JSON.stringify([{ field: 'Password', from: '', to: 'reset by email code (logged out everywhere)' }])),
-    ]);
-    await act(env, u, 'Reset own password by email');
-    return json({ ok: true, username: u.username });
+      .bind(me.id, Date.now(), me.id, whoName({ ...me, name }), me.role, me.name ? 'Changed details' : 'Added details', JSON.stringify(changes)));
+    try { await env.DB.batch(stmts); }
+    catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'Another player already has this mobile number or SR No.'); throw e; }
+    const all = [...changes, ...pc.filter((c) => c.field !== 'Name' && c.field !== 'Mobile')];
+    if (all.length) await act(env, { ...me, name }, me.name ? 'Updated own details' : 'Added own details', all.map((c) => `${c.field}: ${c.from || '(none)'} → ${c.to}`).join(' · '));
+    return json({ ok: true, user: publicUser({ ...me, name, phone }) });
   }
 
   if (path === '/api/me/password' && method === 'POST') {
     needUser();
+    if (me.role !== 'ceo') fail(403, 'Logins use email codes, not passwords.');
     const body = await readBody(request);
     const row = await env.DB.prepare('SELECT pass_salt, pass_hash FROM users WHERE id = ?').bind(me.id).first();
     const check = await hashPassword(typeof body.current === 'string' ? body.current : '', row.pass_salt);
@@ -1383,7 +1431,7 @@ async function api(request, env, url, ctx = {}) {
     const to = isDate(url.searchParams.get('to')) ? url.searchParams.get('to') : addDays(from, 30);
     const q = isStaff(me)
       ? env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.captain_id, b.seat, b.created_at,
-            u.username AS captain, ${SQUAD_SIZE} AS squad
+            COALESCE(NULLIF(u.name, ''), u.email) AS captain, ${SQUAD_SIZE} AS squad
           FROM bookings b LEFT JOIN users u ON u.id = b.captain_id
           WHERE b.date BETWEEN ? AND ? ORDER BY b.date, b.start_time`).bind(from, to)
       : env.DB.prepare(`SELECT b.id, b.date, b.start_time AS start, b.end_time AS end, b.label, b.team, b.seat, b.created_at, ${SQUAD_SIZE} AS squad,
@@ -1409,8 +1457,8 @@ async function api(request, env, url, ctx = {}) {
     let team, captainId, perTeam = null, range = cycleRange({});
     if (isStaff(me)) {
       if (body.captain_id) {
-        const cap = await env.DB.prepare(`SELECT id, team, username FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.captain_id)).first() || fail(400, 'That captain no longer exists.');
-        team = cap.team || cap.username; captainId = cap.id;
+        const cap = await env.DB.prepare(`SELECT id, team FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.captain_id)).first() || fail(400, 'That captain no longer exists.');
+        team = cap.team || 'Team'; captainId = cap.id;
       } else { team = text(body.team, 60, 'a team name'); captainId = null; }
     } else {
       const ban = await teamBan(env, me.id, now.date);
@@ -1420,7 +1468,7 @@ async function api(request, env, url, ctx = {}) {
       if (s.state !== 'open') fail(403, 'Booking is closed right now.');
       if (!inCycle(body.date, s)) fail(403, 'This date is outside the current booking cycle.');
       if (extWaiting(body.date, s)) fail(403, `Booking for ${nice(s.ext_from)} onwards opens on ${momentText(s.ext_open_at)}.`);
-      team = me.team || me.username; captainId = me.id; perTeam = s.per_team; range = cycleRange(s);
+      team = me.team || 'Team'; captainId = me.id; perTeam = s.per_team; range = cycleRange(s);
     }
     // One statement does every check and the insert together. The database runs statements one at a time,
     // so when many teams press Book at once, the first two to arrive get the slot and the rest are told it is full.
@@ -1533,7 +1581,7 @@ async function api(request, env, url, ctx = {}) {
       : 'p.name COLLATE NOCASE';
     if (terms.length) args.push(`${like(terms[0])}%`, `% ${like(terms[0])}%`);
     const [{ results }, counts, bans] = await Promise.all([
-      env.DB.prepare(`SELECT p.*, CASE WHEN u.name IS NOT NULL AND u.name != '' THEN u.name ELSE u.username END AS added_by, u.role AS added_role,
+      env.DB.prepare(`SELECT p.*, CASE WHEN u.name IS NOT NULL AND u.name != '' THEN u.name ELSE u.email END AS added_by, u.role AS added_role,
           (SELECT COUNT(*) FROM player_history h WHERE h.player_id = p.id AND h.action = 'Edited') AS edits
         FROM players p LEFT JOIN users u ON u.id = p.created_by ${where}
         ORDER BY ${order} LIMIT ${terms.length ? 60 : 3000}`).bind(...args).all(),
@@ -1679,7 +1727,7 @@ async function api(request, env, url, ctx = {}) {
     const entries = results.map((h) => ({ at: h.at, who: h.who, role: h.role, action: h.action, changes: JSON.parse(h.changes || '[]') }));
     // Players added before the history began: show who added them from the player record.
     if (!entries.some((h) => h.action.startsWith('Added'))) {
-      entries.unshift({ at: p.created_at, who: p.username ? (p.uname ? `${p.uname} (${p.username})` : p.username) : 'unknown', role: p.urole || '', action: 'Added', changes: [] });
+      entries.unshift({ at: p.created_at, who: p.uname || (p.urole === 'ceo' ? 'Main admin' : p.username ? 'a login without a name' : p.created_by ? 'a login since removed' : 'unknown'), role: p.urole || '', action: 'Added', changes: [] });
     }
     return json({ player: { id: p.id, name: p.name }, entries });
   }
@@ -1787,7 +1835,7 @@ async function api(request, env, url, ctx = {}) {
     if (!isDate(date) || !isTime(start)) fail(400, 'Match not found.');
     const [s, { results: rows }, slot] = await Promise.all([
       getSettings(env),
-      env.DB.prepare(`SELECT b.*, u.phone AS captain_phone, u.username AS captain_username, u.name AS captain_name
+      env.DB.prepare(`SELECT b.*, u.phone AS captain_phone, u.email AS captain_email, u.name AS captain_name
         FROM bookings b LEFT JOIN users u ON u.id = b.captain_id
         WHERE b.date = ? AND b.start_time = ? ORDER BY b.seat`).bind(date, start).all(),
       env.DB.prepare(`SELECT * FROM slots WHERE weekday = ? AND start_time = ? AND ${ACTIVE_ON}`).bind(weekdayOf(date), start, date, date).first(),
@@ -1808,7 +1856,7 @@ async function api(request, env, url, ctx = {}) {
         t.can_edit_squad = staff ? true : Date.now() < t.squad_deadline;
         t.can_cancel = staff ? true : Date.now() < t.cancel_deadline && Date.now() < startMs;
       }
-      if (staff) { t.captain = b.captain_username || null; t.phone = b.captain_phone || null; }
+      if (staff) { t.captain = b.captain_name || b.captain_email || null; t.phone = b.captain_phone || null; }
       return t;
     });
     // No squad yet: offer the team's squad from its previous match as a starting point, marking who cannot play this one.
@@ -1851,7 +1899,7 @@ async function api(request, env, url, ctx = {}) {
   if (path === '/api/squads/pending' && method === 'GET') {
     needStaff();
     const { results } = await env.DB.prepare(`SELECT b.id, b.date, b.start_time, b.end_time, b.label, b.team, b.captain_id,
-        u.username AS captain, u.name AS captain_name, ${SQUAD_SIZE} AS squad,
+        COALESCE(NULLIF(u.name, ''), u.email) AS captain, u.name AS captain_name, ${SQUAD_SIZE} AS squad,
         (SELECT COUNT(*) FROM push_subs p WHERE p.user_id = b.captain_id) AS devices,
         (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent
       FROM bookings b LEFT JOIN users u ON u.id = b.captain_id
@@ -1912,25 +1960,26 @@ async function api(request, env, url, ctx = {}) {
     needStaff();
     const roles = me.role === 'ceo' ? ['captain', 'admin'] : ['captain'];
     const { results } = await env.DB.prepare(
-      `SELECT u.id, u.username, u.role, u.team, u.phone, u.name, u.email, u.created_at,
+      `SELECT u.id, u.role, u.team, u.phone, u.name, u.email, u.created_at, u.player_id,
          (SELECT reason FROM bans WHERE user_id = u.id AND (until IS NULL OR until >= ?) ORDER BY id DESC LIMIT 1) AS ban_reason,
          (SELECT until FROM bans WHERE user_id = u.id AND (until IS NULL OR until >= ?) ORDER BY id DESC LIMIT 1) AS ban_until
-       FROM users u WHERE u.role IN (${roles.map(() => '?').join(',')}) ORDER BY u.role, u.team COLLATE NOCASE, u.username COLLATE NOCASE`).bind(now.date, now.date, ...roles).all();
+       FROM users u WHERE u.role IN (${roles.map(() => '?').join(',')}) ORDER BY u.role, u.team COLLATE NOCASE, u.name COLLATE NOCASE, u.email`).bind(now.date, now.date, ...roles).all();
     return json({ users: results });
   }
+  // Adding an admin: just their IISc email. They add their name and mobile the first time they log in.
+  // Captains are not added here: they sign up themselves from the login page.
   if (path === '/api/users' && method === 'POST') {
     needStaff();
     const body = await readBody(request);
-    const role = body.role === 'admin' ? 'admin' : 'captain';
-    if (role === 'admin' && me.role !== 'ceo') fail(403, 'Only the main admin can create admin accounts.');
-    const name = username(body.username), pw = password(body.password);
-    const team = role === 'captain' ? text(body.team, 60, 'the team name') : null;
-    const { salt, hash } = await hashPassword(pw);
-    try {
-      await env.DB.prepare('INSERT INTO users (username, role, team, pass_salt, pass_hash, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .bind(name, role, team, salt, hash, Date.now(), me.id).run();
-    } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'That username is already taken.'); throw e; }
-    await act(env, me, role === 'admin' ? 'Created admin login' : 'Created captain login', role === 'admin' ? name : `${team} (${name})`);
+    if (body.role !== 'admin') fail(400, 'Captains sign up themselves from the login page with their IISc email.');
+    if (me.role !== 'ceo') fail(403, 'Only the main admin can add admins.');
+    const mail = email(body.email);
+    if (!isIiscEmail(mail)) fail(400, 'Please enter an IISc email (ending in iisc.ac.in).');
+    const { admin, ceo } = await loginsFor(mail);
+    if (admin || ceo) fail(409, `${mail} is already an admin.`);
+    await env.DB.prepare(`INSERT INTO users (username, role, email, pass_salt, pass_hash, created_at, created_by) VALUES (?, 'admin', ?, '', '', ?, ?)`)
+      .bind('admin:' + mail, mail, Date.now(), me.id).run();
+    await act(env, me, 'Added admin', mail);
     return json({ ok: true });
   }
   if ((m = path.match(/^\/api\/users\/(\d+)\/history$/)) && method === 'GET') {
@@ -1938,45 +1987,27 @@ async function api(request, env, url, ctx = {}) {
     const target = await env.DB.prepare('SELECT id, username, role, team, name, email, phone, created_at FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
     if (!canManage(target)) fail(403, 'Only the main admin can see this.');
     const { results } = await env.DB.prepare('SELECT at, who, role, action, changes FROM user_history WHERE user_id = ? ORDER BY id DESC LIMIT 200').bind(target.id).all();
-    return json({ user: { id: target.id, username: target.username, team: target.team, name: target.name, email: target.email, phone: target.phone, created_at: target.created_at },
+    return json({ user: { id: target.id, role: target.role, team: target.team, name: target.name, email: target.email, phone: target.phone, created_at: target.created_at },
       entries: results.map((h) => ({ ...h, changes: JSON.parse(h.changes || '[]') })) });
   }
   if ((m = path.match(/^\/api\/users\/(\d+)$/))) {
     needStaff();
-    const target = await env.DB.prepare('SELECT id, username, role, team FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
+    const target = await env.DB.prepare('SELECT id, username, role, team, name, email FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
     if (!canManage(target)) fail(403, target.role === 'ceo' ? 'The main admin account can only be changed from its own Account page.' : 'Only the main admin can change admin accounts.');
-    const who = target.team ? `${target.team} (${target.username})` : target.username;
+    const who = target.role === 'captain' ? `${target.team || 'Team'}${target.name ? ` (${target.name})` : ''}` : target.name ? `${target.name} (${target.email})` : target.email || 'admin';
     if (method === 'PUT') {
       const body = await readBody(request);
-      const stmts = [], notes = [];
-      let before = null;
-      if (body.password !== undefined) {
-        // Reset login: a new password, and the saved details are cleared, so the next person logs in with
-        // the username and this password and adds their own details. Every device is logged out.
-        const { salt, hash } = await hashPassword(password(body.password));
-        before = await env.DB.prepare('SELECT name, email, phone FROM users WHERE id = ?').bind(target.id).first();
-        stmts.push(env.DB.prepare(`UPDATE users SET pass_salt = ?, pass_hash = ?, name = NULL, email = NULL, phone = NULL WHERE id = ?`).bind(salt, hash, target.id));
-        stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id));
-        stmts.push(env.DB.prepare('DELETE FROM push_subs WHERE user_id = ?').bind(target.id));
-        stmts.push(env.DB.prepare('DELETE FROM login_codes WHERE user_id = ?').bind(target.id));
-        notes.push('login reset (new password, details cleared)');
-      }
-      if (target.role === 'captain' && body.team !== undefined) {
-        const team = text(body.team, 60, 'the team name');
-        stmts.push(env.DB.prepare('UPDATE users SET team = ? WHERE id = ?').bind(team, target.id));
-        notes.push(`team renamed to ${team}`);
-      }
-      if (!stmts.length) fail(400, 'Nothing to change.');
-      const hc = [];
-      if (target.role === 'captain' && body.team !== undefined && text(body.team, 60, 'the team name') !== target.team) hc.push({ field: 'Team', from: target.team || '', to: text(body.team, 60, 'the team name') });
-      if (body.password !== undefined) {
-        for (const [label, v] of [['Name', before.name], ['Email', before.email], ['Mobile', before.phone]]) if (v) hc.push({ field: label, from: v, to: '(cleared)' });
-        hc.push({ field: 'Password', from: '', to: 'new password set (logged out everywhere)' });
-      }
-      stmts.push(env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .bind(target.id, Date.now(), me.id, whoName(me), me.role, (body.password !== undefined ? 'Login reset by ' : 'Changed by ') + (me.role === 'ceo' ? 'the main admin' : 'an admin'), JSON.stringify(hc)));
-      await env.DB.batch(stmts);
-      await act(env, me, 'Changed login', `${who}: ${notes.join(', ')}`);
+      if (target.role !== 'captain' || body.team === undefined) fail(400, 'Nothing to change.');
+      const team = text(body.team, 60, 'the team name');
+      if (team === target.team) return json({ ok: true });
+      const taken = await env.DB.prepare(`SELECT id FROM users WHERE role = 'captain' AND lower(team) = lower(?) AND id != ?`).bind(team, target.id).first();
+      if (taken) fail(409, `Another captain already has the team name ${team}.`);
+      await env.DB.batch([
+        env.DB.prepare('UPDATE users SET team = ? WHERE id = ?').bind(team, target.id),
+        env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .bind(target.id, Date.now(), me.id, whoName(me), me.role, 'Changed by ' + (me.role === 'ceo' ? 'the main admin' : 'an admin'), JSON.stringify([{ field: 'Team', from: target.team || '', to: team }])),
+      ]);
+      await act(env, me, 'Renamed team', `${target.team || '(none)'} → ${team}`);
       return json({ ok: true });
     }
     if (method === 'DELETE') {
@@ -1986,7 +2017,7 @@ async function api(request, env, url, ctx = {}) {
         env.DB.prepare('DELETE FROM user_history WHERE user_id = ?').bind(target.id),
         env.DB.prepare('DELETE FROM users WHERE id = ?').bind(target.id),
       ]);
-      await act(env, me, 'Deleted login', who);
+      await act(env, me, target.role === 'captain' ? 'Removed captain' : 'Removed admin', who);
       return json({ ok: true });
     }
   }
@@ -1995,8 +2026,8 @@ async function api(request, env, url, ctx = {}) {
   if (path === '/api/bans' && method === 'GET') {
     needStaff();
     const { results } = await env.DB.prepare(
-      `SELECT b.id, b.user_id, b.player_id, b.name, b.reason, b.until, b.created_at, u.username, p.department,
-         COALESCE(c.name, c.username) AS banned_by,
+      `SELECT b.id, b.user_id, b.player_id, b.name, b.reason, b.until, b.created_at, u.name AS captain_name, p.department,
+         COALESCE(NULLIF(c.name, ''), c.email, 'Main admin') AS banned_by,
          CASE WHEN b.until IS NULL OR b.until >= ? THEN 1 ELSE 0 END AS active
        FROM bans b LEFT JOIN users u ON u.id = b.user_id LEFT JOIN players p ON p.id = b.player_id LEFT JOIN users c ON c.id = b.created_by
        ORDER BY active DESC, b.id DESC LIMIT 500`).bind(now.date).all();
@@ -2010,8 +2041,8 @@ async function api(request, env, url, ctx = {}) {
     if (until && until < now.date) fail(400, 'The ban end date cannot be in the past.');
     let userId = null, playerId = null, name, kind;
     if (body.user_id) {
-      const u = await env.DB.prepare(`SELECT id, username, team FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.user_id)).first() || fail(400, 'That captain no longer exists.');
-      userId = u.id; name = u.team ? `${u.team} (${u.username})` : u.username; kind = 'Banned team';
+      const u = await env.DB.prepare(`SELECT id, name, team FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.user_id)).first() || fail(400, 'That captain no longer exists.');
+      userId = u.id; name = `${u.team || 'Team'}${u.name ? ` (${u.name})` : ''}`; kind = 'Banned team';
     } else if (body.player_id) {
       const p = await env.DB.prepare('SELECT id, name, department FROM players WHERE id = ?').bind(Number(body.player_id)).first() || fail(400, 'That player no longer exists.');
       if (!until) fail(400, 'Please pick the date the ban ends. It lifts by itself after that date, and captains can pick the player for later matches.');

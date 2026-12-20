@@ -62,7 +62,7 @@
     if (f.designation === 'ra' && !n) throw new Error('Please enter the Gymkhana membership No.');
     if (!f.name || !f.name.trim()) throw new Error("Please enter the player's name.");
     if (!f.department) throw new Error('Please choose the department.');
-    if (!/^[^\s@]+@iisc\.ac\.in$/.test(email)) throw new Error('Please enter an IISc email address (ending in @iisc.ac.in).');
+    if (!/^[^\s@]+@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(email)) throw new Error('Please enter an IISc email address (ending in @iisc.ac.in).');
     return { name: f.name, department: f.department, email, phone: f.phone, designation: f.designation, id_number: NUMBER[f.designation] ? n : '' };
   }
   async function registerForm(submitLabel = 'Register player') {

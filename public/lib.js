@@ -57,10 +57,11 @@ const MCG = (() => {
       const caps = menu.querySelector('a[href="/captains"]');
       if (caps && !menu.querySelector('a[href="/rules"]')) caps.insertAdjacentHTML('afterend', '<a href="/rules">Rules and Guidelines</a>');
       if (!login) return r.user;
-      login.insertAdjacentHTML('beforebegin', `<div class="menu-sep" role="separator"></div><p class="menu-who">${esc(r.user.role === 'captain' && r.user.team ? r.user.team : r.user.name || r.user.username)}</p>`
+      login.insertAdjacentHTML('beforebegin', `<div class="menu-sep" role="separator"></div><p class="menu-who">${esc(r.user.role === 'captain' && r.user.team ? r.user.team : r.user.name || r.user.email)}</p>`
         + list.map(([k, label]) => `<a href="/dashboard#${k}">${esc(label)}</a>`).join('')
         + '<button type="button" class="menu-out">Log out</button>');
       login.remove();
+      menu.querySelector('[data-signup]')?.remove();
       menu.querySelector('.menu-out').addEventListener('click', async (e) => {
         e.target.disabled = true;
         try { await api('/api/logout', { method: 'POST' }); } catch {}

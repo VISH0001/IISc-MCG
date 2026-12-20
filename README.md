@@ -30,16 +30,16 @@ Live site: https://mcg.iisc.workers.dev/
 | Weekly slots (add, edit, delete, copy; changes count from today, past dates keep their slots) | Yes | Yes | No | No |
 | Booking cycle (start now or schedule, cycle start and end dates, limits) | Yes | Yes | No | No |
 | Add or remove any team in any slot, edit any squad | Yes | Yes | No | No |
-| Create captain logins, reset their passwords | Yes | Yes | No | No |
+| See captains (they sign up themselves), rename teams, remove captains | Yes | Yes | No | No |
 | Department list for player registration | Yes | Yes | No | No |
 | Edit or delete players, see SR and membership numbers | Yes | Yes | No | No |
 | Ban teams or players, with a reason and an optional end date | Yes | Yes | No | No |
 | Activity log | Yes | Yes | No | No |
-| Create admins, reset their passwords | Yes | No | No | No |
+| Add admins by IISc email, remove them | Yes | No | No | No |
 | Import players from an Excel sheet | Yes | No | No | No |
 | Register players, see all players (without SR / membership numbers) | Yes | Yes | Yes | No |
 | Book slots for own team, cancel (until the cut-off), pick own squad | No | No | Yes | No |
-| Confirm own name, email and mobile on each new login; change own password | Yes | Yes | Yes | No |
+| Edit own details (captains: their player details); the email stays | Yes | Yes | Yes | No |
 
 ## How booking works
 
@@ -110,33 +110,27 @@ Email goes out through an SMTP account, for example a Gmail account with an app 
 Optional: `SMTP_HOST` (default smtp.gmail.com), `SMTP_PORT` (default 465, TLS), `SMTP_FROM_NAME`.
 Never put these values in this repository.
 
-## Logging in
+## Logging in (IISc email and a code; no usernames or passwords)
 
-- **First login** (no details saved yet): username and the password an admin gave, then the person adds their
-  name, IISc email and mobile, checked with a code sent to that email.
-- **Every login after that**: username only. A 6-digit code goes to the saved email; entering it logs in at once
-  (no details screen). Passwords are not used, except when the site cannot send email: then the password works
-  for 15 minutes so nobody is locked out.
-- **Handing over a login**: the old captain or admin changes the name, email and mobile under Account (code sent
-  to the new email). Other devices are logged out and the next logins use the new email.
-- **Reset login** (admins, for a login whose holder has left): sets a new password, clears the saved details and
-  logs out every device; the next person logs in as on a first login.
-
-## IISc email and codes (captains and admins)
-
-- Captains and admins must use an email ending in iisc.ac.in. On every new login (new browser or after logging
-  out), the site emails a 6-digit code to that address; the login completes only after the code is entered.
-  Codes work for 10 minutes, allow 5 tries, and at most 5 can be asked for per hour.
-- Changing the email (Account > Your details) also needs a code sent to the new address. A new email means a
-  new person: all other sessions of that login are logged out and its phone notifications are removed.
-- Every login (captains, admins and the CEO) can be open on at most two devices: one phone or tablet and one
-  computer. Logging in (details confirmed, code entered where needed) on another device of the same kind logs out
-  the older one.
-- The main admin login (username CEO, shown on the site only as "Main admin") does not need a code.
-- **Forgot password** (login page): a 6-digit code goes to the email saved on the login; with it a new password is
-  set and every device is logged out. Logins that never saved their details cannot use it; an admin resets them.
-- **Forgot username** (login page): the usernames saved with an email are emailed to it. The reply is the same
-  whether or not the email is known. At most 3 requests an hour per email (10 per network address). If email is not set up (no SMTP secrets), no codes are asked for.
+- **Everyone** types their IISc email and gets a 6-digit code by email (works for 10 minutes, 5 tries, at most 5
+  codes an hour per email and 30 an hour per network). No usernames or passwords.
+- **Captains sign up themselves**: login page > *New captain? Sign up* (also in the menu as *Captain sign-up*).
+  After the code: if the email already belongs to a registered player, their details are filled in to check and
+  correct; otherwise they fill in the player form. Plus a team name (each team has one captain). This registers
+  them as a player (or updates their record) and as the team's captain, and logs them in. Later logins: email
+  and code, straight in.
+- **Admins** are added by the main admin with just their IISc email (Admins tab). Logging in with that email asks
+  *Admin* or *Captain*; as an admin, name and mobile are asked the first time. *Captain* leads to sign-up if they
+  are not a captain yet.
+- **The main admin's email** (the one saved on the main admin login; it cannot be changed on the site) is asked
+  *Main admin*, *Admin* or *Captain*. These choices appear only after the code, and only for those emails.
+- The main admin also keeps a backup password, for when the site cannot send email (type the old username
+  instead of an email, or it is offered when the code cannot be sent). Account > Your backup password.
+- Each login can be open on at most two devices: one phone or tablet and one computer; a newer login on the same
+  kind of device logs out the older one.
+- Emails are not changed on the site (they are how people log in). A new captain for a team: an admin removes
+  the old captain (their player record and bookings stay), and the new one signs up.
+- The captain logins that admins created by hand before this change were removed once, when it went live.
 
 ## History and logs
 
@@ -144,8 +138,8 @@ Never put these values in this repository.
   cancelled booking had.
 - **Player history** (admins): who added each player, and every change since (name, department, email,
   mobile, designation, SR / membership No.), with who made it.
-- **Login history** (Captains tab for admins, Admins tab for the CEO): every change to a login's name, email,
-  mobile and team, and password resets, with who made them.
+- **Login history** (Captains tab for admins, Admins tab for the CEO): sign-up, and every change to a login's
+  name, mobile and team, with who made it.
 - **Squad history** (admins, on each match page): every save of a squad, who made it, who was added or removed,
   the full squad after the save, and how long before or after the match it happened.
 - **Player matches** (captains and admins, Players > Matches): every match a player has been in a squad for,

@@ -18,12 +18,15 @@
 </head>
 <body>
   <main class="login-page">
-    <div class="glass login-card">
+    <div class="glass login-card" id="card">
       <p class="kicker">IISc Main Cricket Ground</p>
-      <h1>Log in</h1>
+      <h1 id="title">Log in</h1>
+
+      <!-- 1. Email, then the 6-digit code sent to it (or, for the main admin only, a password) -->
       <form id="loginForm" novalidate>
-        <label class="f">Username
-          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <p class="hint login-hint" id="signupHint" hidden>New team captain? Sign up with your IISc email. We'll email you a code to check it's yours.</p>
+        <label class="f">IISc email
+          <input id="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="name@iisc.ac.in" required>
         </label>
         <div id="codeStep" class="stack-gap" hidden>
           <p class="notice wait" style="margin:0" id="codeNote"></p>
@@ -33,90 +36,148 @@
           <button type="button" class="linkish" id="resend">Send a new code</button>
         </div>
         <div id="passStep" class="stack-gap" hidden>
-          <p class="hint" style="margin:0" id="passNote"></p>
+          <p class="hint login-hint" style="margin:0" id="passNote"></p>
           <label class="f">Password
-            <input id="password" name="password" type="password" autocomplete="current-password">
+            <input id="password" type="password" autocomplete="current-password">
           </label>
         </div>
         <p class="form-error" id="err" role="alert"></p>
         <button class="btn primary" id="go" type="submit">Continue</button>
-        <p class="forgot-links"><button type="button" class="linkish" id="forgotUserLink">Forgot username?</button></p>
+        <p class="forgot-links"><button type="button" class="linkish" id="modeLink">New captain? Sign up</button></p>
         <a class="back" href="/">← Back to the schedule</a>
       </form>
-      <form id="userForm" class="stack-gap" novalidate hidden>
-        <p class="hint" style="margin:0">Enter the email saved on your login. We'll email your username to it.</p>
-        <label class="f">Email
-          <input id="uMail" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" required>
+
+      <!-- 2. Emails that can log in more than one way -->
+      <div id="chooseStep" class="stack-gap choose-step" hidden>
+        <p class="login-hint" style="margin:0">How do you want to log in?</p>
+        <div class="stack-gap" id="roles"></div>
+        <p class="form-error" id="chooseErr" role="alert"></p>
+      </div>
+
+      <!-- 3. Captain sign-up: player details and the team name -->
+      <form id="signupForm" class="signup-box stack-gap" novalidate hidden>
+        <p class="notice" style="margin:0" id="signupNote"></p>
+        <label class="f">Team name
+          <input name="team" maxlength="60" list="teamNames" autocomplete="off" placeholder="Usually your department" required>
+          <datalist id="teamNames"></datalist>
         </label>
-        <p class="notice wait" style="margin:0" id="uNote" hidden></p>
-        <p class="form-error" id="uErr" role="alert"></p>
-        <button class="btn primary" id="uGo" type="submit">Email me my username</button>
-        <button type="button" class="linkish" id="uBack">← Back to log in</button>
+        <div id="playerBox"></div>
+        <p class="form-error" id="signupErr" role="alert"></p>
+        <button class="btn primary" type="submit" id="signupGo">Sign up and continue</button>
       </form>
     </div>
   </main>
   <script src="lib.js"></script>
+  <script src="players.js"></script>
   <script>
   {
     const $ = (id) => document.getElementById(id);
-    MCG.api('/api/me').then((r) => { if (r.user) location.replace('/dashboard'); }).catch(() => {});
-    // Logging in: the username first. A login with saved details gets a code by email; a fresh login uses
-    // the password an admin gave it (and then adds its details).
-    let mode = 'start';
+    const { api, esc } = MCG;
+    api('/api/me').then((r) => { if (r.user) location.replace('/dashboard'); }).catch(() => {});
     const device = () => { const ua = navigator.userAgent; return /Mobi|Android|iPhone|iPad|iPod|Tablet|Silk|Kindle/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'mobile' : 'computer'; };
+    let mode = 'start', signup = location.hash === '#signup', ticket = '', mail = '';
+    const done = () => location.replace('/dashboard');
+
+    // Log in or sign up: the same steps (email, then code); only the words differ.
+    const drawIntent = () => {
+      $('title').textContent = signup ? 'Captain sign-up' : 'Log in';
+      $('signupHint').hidden = !signup;
+      $('modeLink').textContent = signup ? 'Already signed up? Log in' : 'New captain? Sign up';
+      document.title = `${signup ? 'Sign up' : 'Log in'} · IISc Main Cricket Ground`;
+    };
     const setMode = (m, r = {}) => {
       mode = m;
       $('codeStep').hidden = m !== 'code'; $('passStep').hidden = m !== 'password';
-      $('go').textContent = m === 'start' ? 'Continue' : 'Log in';
+      $('go').textContent = m === 'start' ? 'Continue' : m === 'code' ? 'Continue' : 'Log in';
       if (m === 'code') { $('codeNote').textContent = `${r.note ? r.note + ' ' : ''}We emailed a 6-digit code to ${r.sent_to}.`; $('code').value = ''; $('code').focus(); }
-      if (m === 'password') { $('passNote').textContent = r.note || (r.first ? 'First time? Use the password your admin gave you. After you save your details, you will get a code by email instead.' : ''); $('password').value = ''; $('password').focus(); }
+      if (m === 'password') { $('passNote').textContent = r.note || ''; $('password').value = ''; $('password').focus(); }
     };
-    $('username').addEventListener('input', () => { if (mode !== 'start') setMode('start'); });
+    const show = (step) => {
+      $('loginForm').hidden = step !== 'login'; $('chooseStep').hidden = step !== 'choose'; $('signupForm').hidden = step !== 'signup';
+      $('card').classList.toggle('wide', step === 'signup');
+    };
+    $('modeLink').addEventListener('click', () => { signup = !signup; drawIntent(); history.replaceState(null, '', signup ? '#signup' : '#'); $('email').focus(); });
+    $('email').addEventListener('input', () => { if (mode !== 'start') setMode('start'); });
+    const start = async () => {
+      const r = await api('/api/auth/start', { method: 'POST', body: { email: $('email').value.trim() } });
+      setMode(r.mode, r);
+    };
     $('resend').addEventListener('click', async () => {
       $('err').textContent = '';
-      try { const r = await MCG.api('/api/login/start', { method: 'POST', body: { username: $('username').value.trim() } }); setMode(r.mode, r); } catch (x) { $('err').textContent = x.message; }
+      try { await start(); } catch (x) { $('err').textContent = x.message; }
     });
+    // After the code: logged in, or choose how to log in, or sign up.
+    const next = (r) => {
+      if (r.done) return done();
+      if (r.ticket) ticket = r.ticket;
+      if (r.choose) return chooseScreen(r);
+      if (r.signup) return signupScreen(r);
+    };
     $('loginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       $('err').textContent = '';
-      const username = $('username').value.trim();
-      if (!username) { $('err').textContent = 'Please enter your username.'; return; }
-      const label = $('go').textContent;
-      $('go').disabled = true; $('go').textContent = mode === 'start' ? 'Please wait…' : 'Logging in…';
+      const value = $('email').value.trim().toLowerCase();
+      if (!value) { $('err').textContent = 'Please enter your IISc email.'; return; }
+      const label = mode === 'password' ? 'Log in' : 'Continue';
+      $('go').disabled = true; $('go').textContent = 'Please wait…';
       try {
-        if (mode === 'start') {
-          const r = await MCG.api('/api/login/start', { method: 'POST', body: { username } });
-          $('go').disabled = false; setMode(r.mode, r); return;
-        }
-        if (mode === 'code') await MCG.api('/api/login/code', { method: 'POST', body: { username, code: $('code').value, device: device() } });
-        else await MCG.api('/api/login', { method: 'POST', body: { username, password: $('password').value, device: device() } });
-        location.replace('/dashboard');
-      } catch (x) {
-        $('err').textContent = x.message;
-        $('go').disabled = false; $('go').textContent = label;
-      }
+        if (mode === 'start') await start();
+        else if (mode === 'code') { mail = value; next(await api('/api/auth/verify', { method: 'POST', body: { email: value, code: $('code').value, device: device() } })); }
+        else { await api('/api/login', { method: 'POST', body: { username: value, password: $('password').value, device: device() } }); return done(); }
+      } catch (x) { $('err').textContent = x.message; }
+      $('go').disabled = false; $('go').textContent = mode === 'password' ? 'Log in' : label === 'Log in' ? 'Log in' : 'Continue';
     });
-    // Forgot username: it is emailed to the saved email.
-    const showUser = (on) => {
-      $('loginForm').hidden = on; $('userForm').hidden = !on;
-      document.querySelector('.login-card h1').textContent = on ? 'Forgot username' : 'Log in';
-      if (on) { $('uNote').hidden = true; $('uErr').textContent = ''; $('uMail').focus(); }
-    };
-    $('forgotUserLink').addEventListener('click', () => showUser(true));
-    $('uBack').addEventListener('click', () => showUser(false));
-    $('userForm').addEventListener('submit', async (e) => {
+    const restart = (msg) => { show('login'); setMode('start'); $('err').textContent = msg || ''; $('title').textContent = signup ? 'Captain sign-up' : 'Log in'; };
+
+    // Main admin / Admin / Captain. Shown only after the code, and only for emails that are an admin's.
+    function chooseScreen(r) {
+      const names = { ceo: ['Main admin', 'Everything, including admins'], admin: ['Admin', 'Manage bookings, slots, players and captains'], captain: ['Captain', r.captain_registered ? 'Book slots and pick squads for your team' : 'Not signed up as a captain yet: sign up next'] };
+      $('title').textContent = 'Log in';
+      $('roles').innerHTML = r.choose.map((k) => `<button class="btn role-btn" type="button" data-role="${k}"><b>${names[k][0]}</b><span>${esc(names[k][1])}</span></button>`).join('');
+      $('chooseErr').textContent = '';
+      show('choose');
+    }
+    $('roles').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-role]');
+      if (!b) return;
+      $('chooseErr').textContent = '';
+      $('roles').querySelectorAll('button').forEach((x) => (x.disabled = true));
+      try { next(await api('/api/auth/choose', { method: 'POST', body: { ticket, role: b.dataset.role, device: device() } })); }
+      catch (x) { if (/timed out/.test(x.message)) return restart(x.message); $('chooseErr').textContent = x.message; }
+      finally { $('roles').querySelectorAll('button').forEach((x) => (x.disabled = false)); }
+    });
+
+    // Captain sign-up. A registered player sees their details filled in; anyone else fills in the player form.
+    function signupScreen(r) {
+      if (!r.iisc) return restart('Captains sign up with an IISc email (ending in iisc.ac.in).');
+      $('title').textContent = 'Captain sign-up';
+      $('signupNote').innerHTML = r.player
+        ? `You're already registered as a player. Check your details below, change anything that's wrong, and add your team's name.`
+        : `Fill in your player details and your team's name. You'll be registered as a player and as your team's captain.`;
+      $('teamNames').innerHTML = r.departments.map((d) => `<option value="${esc(d)}">`).join('');
+      $('playerBox').innerHTML = MCG.playerFields(r.departments, r.player || { email: r.email });
+      const em = $('playerBox').querySelector('input[name="email"]');
+      em.value = r.email; em.readOnly = true; em.closest('label').insertAdjacentHTML('beforeend', '<span class="hint" style="margin:2px 0 0">This is the email you log in with.</span>');
+      $('signupErr').textContent = '';
+      show('signup');
+      $('signupForm').querySelector('input[name="team"]').focus();
+    }
+    $('signupForm').addEventListener('change', (e) => { if (e.target.name === 'designation') MCG.designationChanged(e.target.form); });
+    $('signupForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      $('uErr').textContent = ''; $('uNote').hidden = true;
-      const mail = $('uMail').value.trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) { $('uErr').textContent = 'Please enter a valid email.'; return; }
-      $('uGo').disabled = true;
+      $('signupErr').textContent = '';
+      const team = e.target.team.value.trim();
+      let p;
       try {
-        await MCG.api('/api/username/forgot', { method: 'POST', body: { email: mail } });
-        $('uNote').textContent = `If a login has ${mail} saved, we have emailed its username to it. Check your inbox (and spam).`;
-        $('uNote').hidden = false;
-      } catch (x) { $('uErr').textContent = x.message; }
-      finally { $('uGo').disabled = false; }
+        if (!team) throw new Error("Please enter your team's name.");
+        p = MCG.readPlayer(e.target);
+      } catch (x) { $('signupErr').textContent = x.message; return; }
+      $('signupGo').disabled = true;
+      try { next(await api('/api/auth/signup', { method: 'POST', body: { ticket, team, ...p, device: device() } })); }
+      catch (x) { if (/timed out/.test(x.message)) return restart(x.message); $('signupErr').textContent = x.message; }
+      finally { $('signupGo').disabled = false; }
     });
+    drawIntent();
   }
   </script>
 </body>

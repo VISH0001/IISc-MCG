@@ -248,101 +248,85 @@
     },
   };
 
-  // ---------- everyone: your details (asked on the first login, confirmed on every new login) ----------
-  // Captains and admins use an IISc email, checked with a 6-digit code sent to it (on each new login, and when the email changes).
-  let codeNeeded = false, iiscOnly = false;
-  const detailFields = (u) => `<div class="grid-form">
+  // ---------- everyone: your details ----------
+  // The email is how you log in, so it is shown but not changed here. Admins and the main admin: name and mobile
+  // (asked on an admin's first login). Captains: their player details, as on the sign-up form.
+  let myPlayer = null;
+  const mailLine = (u) => `<label class="f">Email (you log in with this)<input type="email" value="${esc(u.email)}" readonly></label>`;
+  const detailFields = (u) => myPlayer
+    ? `${MCG.playerFields(MCG.depts || [], myPlayer)}`
+    : `<div class="grid-form">
       <label class="f">Your full name<input name="name" maxlength="60" autocomplete="name" value="${esc(u.name)}" required></label>
-      <label class="f">${iiscOnly ? 'IISc email (ending in iisc.ac.in)' : 'Email'}<input name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" value="${esc(u.email)}"${iiscOnly ? ' placeholder="name@iisc.ac.in"' : ''} required></label>
+      ${mailLine(u)}
       <label class="f">Mobile number<input name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="16" placeholder="10 digits" value="${esc(u.phone)}" required></label>
-    </div>
-    <div class="code-box stack-gap" data-code-box hidden>
-      <p class="notice wait" style="margin:0" data-code-note></p>
-      <label class="f">6-digit code from the email<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></label>
-      <p class="hint" style="margin:0">No email? Check spam, or <button type="button" class="linkish" data-act="code-resend">send a new code</button>.</p>
     </div>`;
-  // Saves the details form. When a code is needed it first emails one, then asks for it. Returns true once saved.
-  async function submitDetails(form, { firstLogin }) {
-    const f = fields(form), box = form.querySelector('[data-code-box]'), btn = form.querySelector('button[type="submit"]');
-    f.email = f.email.trim().toLowerCase();
-    if (!f.name.trim() || !f.email || !f.phone.trim()) throw new Error('Please fill in your name, email and mobile number.');
-    if (iiscOnly && !/@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(f.email)) throw new Error('Please use your IISc email (ending in iisc.ac.in).');
-    const wantCode = codeNeeded && (firstLogin || f.email !== (me.email || ''));
-    if (wantCode && box.hidden) { await sendCode(form, f.email); return false; }
-    const r = await api('/api/me/profile', { method: 'POST', body: { name: f.name, email: f.email, phone: f.phone, code: wantCode ? f.code : undefined } });
+  // The player form's email box: the login email, not changeable.
+  const lockEmail = (form) => {
+    const em = form.querySelector('input[name="email"]');
+    if (em) { em.value = me.email; em.readOnly = true; }
+  };
+  async function submitDetails(form) {
+    let body;
+    if (myPlayer) body = MCG.readPlayer(form);
+    else {
+      const f = fields(form);
+      if (!f.name.trim() || !f.phone.trim()) throw new Error('Please fill in your name and mobile number.');
+      body = { name: f.name, phone: f.phone };
+    }
+    const r = await api('/api/me/profile', { method: 'POST', body });
     me = r.user;
+    if (myPlayer) myPlayer = { ...myPlayer, ...body };
     drawWho();
-    if (r.logged_out_others) toast('Saved. Your other devices are logged out.');
     return true;
   }
-  async function sendCode(form, mail) {
-    const box = form.querySelector('[data-code-box]'), btn = form.querySelector('button[type="submit"]');
-    const r = await api('/api/me/code', { method: 'POST', body: { email: mail } });
-    box.hidden = false; box.dataset.email = mail;
-    box.querySelector('[data-code-note]').innerHTML = `We emailed a 6-digit code to <b>${esc(r.sent_to)}</b>.`
-      + (me.email && mail !== me.email ? ' Changing your email logs you out on all your other devices and turns off phone notifications there.' : '');
-    btn.textContent = btn.dataset.done || 'Confirm';
-    box.querySelector('input[name="code"]').value = '';
-    box.querySelector('input[name="code"]').focus();
-  }
-  // Typing a different email after a code was sent: a new code is needed for it.
-  function watchDetails(form) {
-    const box = form.querySelector('[data-code-box]'), btn = form.querySelector('button[type="submit"]');
-    btn.dataset.start = btn.textContent;
-    form.addEventListener('input', (e) => {
-      if (e.target.name === 'email' && !box.hidden && e.target.value.trim().toLowerCase() !== box.dataset.email) { box.hidden = true; btn.textContent = btn.dataset.start; }
-    });
-    form.addEventListener('click', (e) => {
-      const again = e.target.closest('[data-act="code-resend"]');
-      if (again) run(again, async () => { await sendCode(form, fields(form).email.trim().toLowerCase()); toast('New code sent'); });
-    });
-  }
   function confirmScreen() {
-    const first = !me.name;
     $('tabs').innerHTML = '';
     panel.innerHTML = `<form class="card stack-gap confirm-card" data-form="confirm" novalidate>
-        <h2 style="margin:0">${first ? 'Welcome! Add your details' : 'Confirm your details'}</h2>
+        <h2 style="margin:0">Welcome! Add your details</h2>
         ${detailFields(me)}
-        <button class="btn primary" type="submit" data-done="Confirm and continue">${codeNeeded ? 'Send code to my email' : 'Confirm details'}</button>
+        <button class="btn primary" type="submit">Save and continue</button>
       </form>`;
     const form = panel.querySelector('form');
-    watchDetails(form);
+    lockEmail(form);
+    panel.onchange = (e) => { if (e.target.name === 'designation') MCG.designationChanged(e.target.form); };
     panel.onsubmit = (e) => {
       e.preventDefault();
-      run(form.querySelector('button[type="submit"]'), async () => { if (await submitDetails(form, { firstLogin: true })) { confirmed = true; toast('Details confirmed'); show(); } });
+      run(form.querySelector('button[type="submit"]'), async () => { if (await submitDetails(form)) { confirmed = true; toast('Details saved'); show(); } });
     };
-    panel.querySelector(first ? 'input[name="name"]' : 'button[type="submit"]').focus();
+    panel.querySelector('input[name="name"]').focus();
   }
 
   // ---------- everyone: account ----------
   const account = {
     async load() {
+      if (myPlayer) MCG.depts = await MCG.departments(true).catch(() => MCG.depts || []);
       return `<h2>Account</h2>
-        <p class="hint">Logged in as <b>${esc(me.role === 'ceo' ? me.name || 'Main admin' : me.username)}</b> (${ROLE[me.role]})${me.team ? ` · Team: ${esc(me.team)}` : ''}</p>
+        <p class="hint">Logged in as <b>${esc(me.name || me.email)}</b> (${ROLE[me.role]})${me.team ? ` · Team: ${esc(me.team)}` : ''}</p>
         <form class="card stack-gap" data-form="details" style="max-width:640px" novalidate>
-          <h3 style="margin:0">Your details</h3>
-          ${me.role === 'captain' ? `<p class="hint" style="margin:0">Shown on the public <a href="/captains">Teams' Captains</a> page.</p>` : ''}
+          <h3 style="margin:0">${myPlayer ? 'Your player details' : 'Your details'}</h3>
+          ${me.role === 'captain' ? `<p class="hint" style="margin:0">Your name, mobile and email are shown on the public <a href="/captains">Teams' Captains</a> page. To change your team's name, ask an admin.</p>` : ''}
           ${detailFields(me)}
-          <button class="btn primary" type="submit" data-done="Check code and save">Save details</button>
+          <button class="btn primary" type="submit">Save details</button>
         </form>
-        <form class="card stack-gap" data-form="password" style="max-width:640px;margin-top:16px" novalidate>
-          <h3 style="margin:0">Change your password</h3>
+        ${me.role === 'ceo' ? `<form class="card stack-gap" data-form="password" style="max-width:640px;margin-top:16px" novalidate>
+          <h3 style="margin:0">Your backup password</h3>
+          <p class="hint" style="margin:0">You normally log in with a code sent to your email. If the site cannot send email, you can log in with this password instead.</p>
           <label class="f">Current password<input name="current" type="password" autocomplete="current-password" required></label>
           <label class="f">New password<input name="next" type="password" autocomplete="new-password" minlength="4" required></label>
           <label class="f">New password again<input name="again" type="password" autocomplete="new-password" required></label>
           <button class="btn primary" type="submit">Change password</button>
-        </form>
+        </form>` : ''}
         <div class="stack-gap" style="max-width:640px;margin-top:16px">${me.role === 'captain' ? await reminderCard().catch(() => '') : ''}${await emailCard().catch(() => '')}</div>`;
     },
     bind() {
       panel.onclick = (e) => { if (!emailClick(e)) pushClick(e); };
-      panel.onchange = (e) => { emailToggle(e); };
+      panel.onchange = (e) => { if (e.target.name === 'designation') MCG.designationChanged(e.target.form); else emailToggle(e); };
       const df = panel.querySelector('[data-form="details"]');
-      if (df) watchDetails(df);
+      if (df) lockEmail(df);
       panel.onsubmit = (e) => {
         e.preventDefault();
-        const form = e.target, btn = form.querySelector('button');
-        if (form.dataset.form === 'details') return run(btn, async () => { if (await submitDetails(form, { firstLogin: false })) { toast('Details saved'); refresh(); } });
+        const form = e.target, btn = form.querySelector('button[type="submit"]');
+        if (form.dataset.form === 'details') return run(btn, async () => { if (await submitDetails(form)) { toast('Details saved'); refresh(); } });
         const f = fields(form);
         if (f.next.length < 4) return toast('The new password must be at least 4 characters.', true);
         if (f.next !== f.again) return toast('The two new passwords do not match.', true);
@@ -552,9 +536,9 @@
       const [s, u] = await Promise.all([api(`/api/schedule?days=${bookRange}`), api('/api/users')]);
       const per = s.teams_per_slot || 2;
       const caps = u.users.filter((x) => x.role === 'captain');
-      const capName = Object.fromEntries(caps.map((c) => [c.id, c.username]));
+      const capName = Object.fromEntries(caps.map((c) => [c.id, c.name || c.email]));
       const options = '<option value="">Other team (type the name below)</option>' + caps.map((c) =>
-        `<option value="${c.id}">${esc(c.team || c.username)} (${esc(c.username)})${c.ban_reason ? ' – banned' : ''}</option>`).join('');
+        `<option value="${c.id}">${esc(c.team || 'Team')} (${esc(c.name || c.email)})${c.ban_reason ? ' – banned' : ''}</option>`).join('');
       const groups = s.days.filter((d) => d.slots.length).map((d) => `<section class="daygroup"><h3>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h3><ul class="list">${
         d.slots.map((sl) => {
           const over = isOver(d.date, sl.start), n = sl.bookings.length;
@@ -869,38 +853,23 @@
       const caps = users.filter((u) => u.role === 'captain');
       const items = caps.map((c) => `<li class="item${c.ban_reason ? ' over-due' : ''}"><div class="main"><b>${esc(c.team || '(no team name)')}${c.ban_reason ? '<span class="badge">Banned</span>' : ''}</b>
         <span class="sub" style="display:block">${contact(c)}</span>
-        <span class="sub" style="display:block">Username: ${esc(c.username)}</span>
+        <span class="sub" style="display:block">Signed up ${esc(stamp(c.created_at))}</span>
         ${c.ban_reason ? `<span class="sub ban-line">${esc(banLine({ reason: c.ban_reason, until: c.ban_until }))}</span>` : ''}</div>
         <div class="acts">
           <button class="btn small" data-act="hist" data-id="${c.id}" type="button">History</button>
-          <button class="btn small" data-act="pw" data-id="${c.id}" data-name="${esc(c.username)}" type="button">Reset login</button>
           <button class="btn small" data-act="team" data-id="${c.id}" data-team="${esc(c.team)}" type="button">Rename team</button>
-          ${c.ban_reason ? '' : `<button class="btn small" data-act="ban" data-id="${c.id}" data-name="${esc(c.team || c.username)}" type="button">Ban team</button>`}
-          <button class="btn danger small" data-act="del" data-id="${c.id}" data-name="${esc(c.username)}" type="button">Delete</button>
+          ${c.ban_reason ? '' : `<button class="btn small" data-act="ban" data-id="${c.id}" data-name="${esc(c.team || c.name)}" type="button">Ban team</button>`}
+          <button class="btn danger small" data-act="del" data-role="captain" data-id="${c.id}" data-name="${esc(`${c.team || 'Team'} (${c.name || c.email})`)}" type="button">Remove</button>
         </div><div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('');
-      return `<h2>Captains</h2><p class="hint">Create a login for each team captain. Captains add their own name, email and mobile number the first time they log in.</p>
-        <form class="card stack-gap" data-form="create" novalidate>
-          <h3 style="margin:0">New captain login</h3>
-          <div class="grid-form">
-            <label class="f">Team name<input name="team" maxlength="60" required></label>
-            <label class="f">Username<input name="username" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
-            <label class="f">Password<input name="password" type="text" autocomplete="off" minlength="4" required></label>
-          </div>
-          <button class="btn primary" type="submit">Create captain login</button>
-        </form>
+      return `<h2>Captains</h2><p class="hint">Captains sign up themselves: on the login page they tap <b>New captain? Sign up</b>, enter their IISc email and the code sent to it, then their player details and team name. They are registered as a player at the same time, and appear here straight away.</p>
         <h3>All captains (${caps.length})</h3>
-        ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">No captains yet.</p>'}`;
+        ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">No captains have signed up yet.</p>'}`;
     },
     bind() {
       panel.onsubmit = (e) => {
         e.preventDefault();
         const form = e.target;
         if (form.dataset.form === 'ban') return submitBan(form, form.querySelector('button'));
-        const f = fields(form);
-        run(form.querySelector('button'), async () => {
-          await api('/api/users', { method: 'POST', body: { ...f, role: 'captain' } });
-          toast(`Captain login created for ${f.team}`); refresh();
-        });
       };
       panel.onclick = (e) => usersClick(e, 'captain');
     },
@@ -916,21 +885,14 @@
       if (!box.hidden && box.dataset.kind === 'hist') { box.hidden = true; return; }
       box.dataset.kind = 'hist'; box.hidden = false; box.innerHTML = '<p class="hint">Loading…</p>';
       api(`/api/users/${id}/history`).then((r) => {
-        box.innerHTML = `<div class="card"><h3 style="margin:0 0 8px">History of ${esc(r.user.team || r.user.username)}</h3>
-          <p class="hint" style="margin:0 0 8px">Login created ${esc(stamp(r.user.created_at))}. Now: ${esc(r.user.name || 'no name yet')}${r.user.email ? ` · ${esc(r.user.email)}` : ''}${r.user.phone ? ` · ${esc(r.user.phone)}` : ''}</p>
+        box.innerHTML = `<div class="card"><h3 style="margin:0 0 8px">History of ${esc(r.user.team || r.user.name || r.user.email)}</h3>
+          <p class="hint" style="margin:0 0 8px">${r.user.role === 'captain' ? 'Signed up' : 'Added'} ${esc(stamp(r.user.created_at))}. Now: ${esc(r.user.name || 'no name yet')}${r.user.email ? ` · ${esc(r.user.email)}` : ''}${r.user.phone ? ` · ${esc(r.user.phone)}` : ''}</p>
           ${r.entries.length ? `<ul class="list log">${r.entries.map((h) => `<li class="log-row"><time>${esc(stamp(h.at))}</time>
             <span><b>${esc(h.who || 'unknown')}</b>${h.role ? ` <span class="role-tag">${esc(ROLE[h.role] || h.role)}</span>` : ''}</span>
             <span class="what"><b>${esc(h.action)}</b>${h.changes.map((c) => `<br>${esc(c.field)}: ${c.from ? `${esc(c.from)} → ` : ''}${esc(c.to)}`).join('')}</span></li>`).join('')}</ul>`
             : '<p class="empty-note">No changes recorded yet.</p>'}</div>`;
       }).catch((x) => { box.innerHTML = `<p class="notice bad">${esc(x.message)}</p>`; });
       return;
-    }
-    if (act === 'pw') {
-      // For a new person taking over this login (or one who lost access to their email): the saved name,
-      // email and mobile are cleared, every device is logged out, and they log in once with this password.
-      const pw = prompt(`Reset login "${name}"?\n\nThis clears its saved name, email and mobile and logs it out everywhere. The next person logs in with the username and the password below, then adds their own details.\n\nNew password (at least 4 characters):`);
-      if (pw === null) return;
-      return run(btn, async () => { await api(`/api/users/${id}`, { method: 'PUT', body: { password: pw } }); toast(`Login ${name} reset`); refresh(); });
     }
     if (act === 'team') {
       const team = prompt('New team name:', btn.dataset.team || '');
@@ -943,8 +905,10 @@
       if (!box.hidden) { box.innerHTML = banForm({ user_id: Number(id) }, name); box.querySelector('textarea').focus(); }
       return;
     }
-    if (act === 'del' && confirm(`Delete the login for ${name}? Their existing bookings stay on the schedule.`)) {
-      return run(btn, async () => { await api(`/api/users/${id}`, { method: 'DELETE' }); toast('Login deleted'); refresh(); });
+    if (act === 'del' && confirm(btn.dataset.role === 'captain'
+      ? `Remove ${name} as captain? Their bookings stay on the schedule and their player record is kept. They can sign up again with their email.`
+      : `Remove ${name} as an admin? They will be logged out.`)) {
+      return run(btn, async () => { await api(`/api/users/${id}`, { method: 'DELETE' }); toast('Removed'); refresh(); });
     }
   }
 
@@ -963,7 +927,7 @@
       return `<h2>Bans</h2><p class="hint">A banned team's captain can still log in but cannot book slots. A banned player cannot be picked for matches up to the ban's end date; the ban lifts by itself after it, and captains can pick them again. Captains see player bans, with the reason and end date, in the players list.</p>
         <div class="chooser">${[['team', 'Ban a team'], ['player', 'Ban a player']].map(([k, l]) => `<button type="button" data-kind="${k}" aria-pressed="${k === banKind}">${l}</button>`).join('')}</div>
         <form class="card stack-gap" data-form="ban-new" novalidate>
-          ${banKind === 'team' ? `<label class="f">Team<select name="user_id"><option value="">Choose a team</option>${caps.map((c) => `<option value="${c.id}">${esc(c.team || c.username)} (${esc(c.username)})</option>`).join('')}</select></label>`
+          ${banKind === 'team' ? `<label class="f">Team<select name="user_id"><option value="">Choose a team</option>${caps.map((c) => `<option value="${c.id}">${esc(c.team || 'Team')} (${esc(c.name || c.email)})</option>`).join('')}</select></label>`
             : `<label class="f">Player<input type="search" data-q placeholder="Type the player's name" autocomplete="off"></label><ul class="suggest" data-sugg hidden></ul>
                <input type="hidden" name="player_id"><p class="notice" data-picked hidden style="margin:0"></p>`}
           <label class="f">Reason<textarea name="reason" maxlength="300" rows="2" required></textarea></label>
@@ -1010,17 +974,15 @@
     async load() {
       const { users } = await api('/api/users');
       const list = users.filter((u) => u.role === 'admin');
-      const items = list.map((a) => `<li class="item"><div class="main"><b>${esc(a.name || a.username)}</b><span class="sub" style="display:block">Username: ${esc(a.username)}</span><span class="sub" style="display:block">${contact(a)}</span></div>
-        <div class="acts"><button class="btn small" data-act="hist" data-id="${a.id}" type="button">History</button><button class="btn small" data-act="pw" data-id="${a.id}" data-name="${esc(a.username)}" type="button">Reset login</button>
-        <button class="btn danger small" data-act="del" data-id="${a.id}" data-name="${esc(a.username)}" type="button">Delete</button></div><div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('');
-      return `<h2>Admins</h2><p class="hint">Only you can see this. Admins can do everything except manage other admins.</p>
+      const items = list.map((a) => `<li class="item"><div class="main"><b>${esc(a.name || a.email || 'Old login without an email')}</b>
+        <span class="sub" style="display:block">${a.name ? `${a.phone ? `<a href="tel:${esc(a.phone)}">${esc(a.phone)}</a> · ` : ''}<a href="mailto:${esc(a.email)}">${esc(a.email)}</a>` : a.email ? `${esc(a.email)} · has not logged in yet` : 'Cannot log in any more: remove it and add the person by email'}</span></div>
+        <div class="acts"><button class="btn small" data-act="hist" data-id="${a.id}" type="button">History</button>
+        <button class="btn danger small" data-act="del" data-role="admin" data-id="${a.id}" data-name="${esc(a.name || a.email || 'this login')}" type="button">Remove</button></div><div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('');
+      return `<h2>Admins</h2><p class="hint">Only you can see this. Add an admin by their IISc email. When they log in with it, they choose to log in as an admin or as a captain, and add their name and mobile the first time. Admins can do everything except manage other admins.</p>
         <form class="card stack-gap" data-form="create" novalidate>
-          <h3 style="margin:0">New admin</h3>
-          <div class="grid-form">
-            <label class="f">Username<input name="username" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
-            <label class="f">Password<input name="password" type="text" autocomplete="off" minlength="4" required></label>
-          </div>
-          <button class="btn primary" type="submit">Create admin</button>
+          <h3 style="margin:0">Add an admin</h3>
+          <label class="f">IISc email<input name="email" type="email" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="name@iisc.ac.in" required></label>
+          <button class="btn primary" type="submit">Add admin</button>
         </form>
         <h3>All admins (${list.length})</h3>
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">No admins yet.</p>'}`;
@@ -1028,8 +990,9 @@
     bind() {
       panel.onsubmit = (e) => {
         e.preventDefault();
-        const f = fields(e.target);
-        run(e.target.querySelector('button'), async () => { await api('/api/users', { method: 'POST', body: { ...f, role: 'admin' } }); toast(`Admin ${f.username} created`); refresh(); });
+        const f = fields(e.target), mail = (f.email || '').trim().toLowerCase();
+        if (!/^[^\s@]+@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(mail)) return toast('Please enter an IISc email (ending in iisc.ac.in).', true);
+        run(e.target.querySelector('button'), async () => { await api('/api/users', { method: 'POST', body: { role: 'admin', email: mail } }); toast(`${mail} added as an admin`); refresh(); });
       };
       panel.onclick = (e) => usersClick(e);
     },
@@ -1100,7 +1063,7 @@
 
   const VIEWS = { book, mine, account, players, bookings, history, squads, slots, window: bookingWindow, captains, bans, admins, activity };
 
-  function drawWho() { $('who').innerHTML = `${esc(me.name || (me.role === 'ceo' ? '' : me.username))}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`; }
+  function drawWho() { $('who').innerHTML = `${esc(me.name || me.email || '')}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`; }
   let confirmed = false;
   addEventListener('hashchange', () => { if (me && confirmed) show(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -1110,7 +1073,8 @@
     try {
       const r = await api('/api/me');
       if (!r.user) return location.replace('/login');
-      me = r.user; myBan = r.ban; codeNeeded = !!r.code_needed; iiscOnly = !!r.iisc_only;
+      me = r.user; myBan = r.ban; myPlayer = r.player || null;
+      if (myPlayer) MCG.depts = await MCG.departments(true).catch(() => []);
       drawWho();
       if (!r.confirmed) return confirmScreen();
       confirmed = true;
