@@ -27,7 +27,6 @@
         <div data-idnum${num ? '' : ' hidden'}>
           <label class="f"><span data-idlabel>${esc(num ? num.label : '')}</span>
             <input name="id_number" autocomplete="off" maxlength="${num ? num.max : 20}" inputmode="${num ? num.mode : 'text'}" value="${esc(p.id_number || '')}"></label>
-          <p class="hint" style="margin:6px 0 0">Only admins can see this number.<span data-srnote${d === 'student' ? '' : ' hidden'}> Each SR No. can be registered only once.</span></p>
         </div>
       </fieldset>
       <div class="grid-form">
@@ -47,7 +46,6 @@
     if (!box) return;
     const num = NUMBER[d], input = box.querySelector('input');
     box.hidden = !num;
-    box.querySelector('[data-srnote]').hidden = d !== 'student';
     if (!num) { input.value = ''; return; }
     if (box.querySelector('[data-idlabel]').textContent !== num.label) input.value = '';
     box.querySelector('[data-idlabel]').textContent = num.label;
