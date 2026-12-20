@@ -98,6 +98,8 @@ const SCHEMA = [
   // Unexpected server errors, so the CEO can see what went wrong.
   `CREATE TABLE IF NOT EXISTS server_errors (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, method TEXT, path TEXT, user TEXT, message TEXT)`,
   // Forgotten passwords: a 6-digit code emailed to the login's saved email.
+  // Forgotten usernames asked for, to limit how often (per email and per network address).
+  `CREATE TABLE IF NOT EXISTS username_requests (key TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS password_resets (
      user_id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
      sent_at INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 1, first_sent INTEGER NOT NULL)`,
@@ -982,11 +984,36 @@ async function api(request, env, url, ctx = {}) {
     const salt = b64e(crypto.getRandomValues(new Uint8Array(16))), at = Date.now();
     try {
       await sendEmail(env, u.email, `Your IISc MCG password reset code: ${code}`,
-        `${u.name ? `Hi ${u.name.split(' ')[0]},\n\n` : ''}Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to set a new password for your login.\n\nIf you did not ask for this, you can ignore this email. Your password stays the same.\n\n— IISc Main Cricket Ground booking site`);
+        `${u.name ? `Hi ${u.name.split(' ')[0]},\n\n` : ''}Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to set a new password for your login (username: ${u.username}).\n\nIf you did not ask for this, you can ignore this email. Your password stays the same.\n\n— IISc Main Cricket Ground booking site`);
     } catch (e) { fail(502, `The code could not be emailed: ${e.message}`); }
     await env.DB.prepare('INSERT OR REPLACE INTO password_resets (user_id, code_hash, salt, expires_at, tries, sent_at, sends, first_sent) VALUES (?, ?, ?, ?, 0, ?, ?, ?)')
       .bind(u.id, await sha256(code + salt), salt, at + 10 * 60000, at, fresh ? 1 : prev.sends + 1, fresh ? at : prev.first_sent).run();
     return json({ ok: true, sent_to: maskEmail(u.email) });
+  }
+  // Forgot username: the usernames saved with an email are sent to that email. The reply never says whether
+  // the email was found, so nobody can use this to find out who has a login.
+  if (path === '/api/username/forgot' && method === 'POST') {
+    const body = await readBody(request);
+    const mail = email(body.email);
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown', since = Date.now() - HOUR;
+    const [{ n: byMail }, { n: byIp }] = await Promise.all(['e:' + mail, 'ip:' + ip].map((k) =>
+      env.DB.prepare('SELECT COUNT(*) AS n FROM username_requests WHERE key = ? AND at > ?').bind(k, since).first()));
+    if (byMail >= 3 || byIp >= 10) fail(429, 'Too many requests. Please try again in an hour.');
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO username_requests (key, at) VALUES (?, ?), (?, ?)').bind('e:' + mail, Date.now(), 'ip:' + ip, Date.now()),
+      env.DB.prepare('DELETE FROM username_requests WHERE at < ?').bind(Date.now() - 86400000),
+    ]);
+    if (!emailReady(env)) fail(503, 'This is not available right now. Please ask an admin for your username.');
+    const { results: logins } = await env.DB.prepare('SELECT username, name, role, team FROM users WHERE lower(email) = ? ORDER BY id').bind(mail).all();
+    if (logins.length) {
+      const first = logins[0].name ? `Hi ${logins[0].name.split(' ')[0]},\n\n` : '';
+      const list = logins.map((u) => `${u.username}${u.role === 'captain' && u.team ? ` (team ${u.team})` : ''}`);
+      const text = list.length === 1 ? `The username for your login is: ${list[0]}` : `These logins use this email:\n${list.map((x) => `• ${x}`).join('\n')}`;
+      try {
+        await sendEmail(env, mail, 'Your IISc MCG username', `${first}${text}\n\nUse it on the login page of the IISc Main Cricket Ground booking site. If you have also forgotten your password, tap "Forgot password?" there.\n\nIf you did not ask for this, you can ignore this email.\n\n— IISc Main Cricket Ground booking site`);
+      } catch (e) { fail(502, `The email could not be sent: ${e.message}`); }
+    }
+    return json({ ok: true });
   }
   if (path === '/api/password/reset' && method === 'POST') {
     const body = await readBody(request);

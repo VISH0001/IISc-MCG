@@ -112,7 +112,9 @@ Never put these values in this repository.
   the older one.
 - The main admin login (username CEO, shown on the site only as "Main admin") does not need a code.
 - **Forgot password** (login page): a 6-digit code goes to the email saved on the login; with it a new password is
-  set and every device is logged out. Logins that never saved their details cannot use it; an admin resets them. If email is not set up (no SMTP secrets), no codes are asked for.
+  set and every device is logged out. Logins that never saved their details cannot use it; an admin resets them.
+- **Forgot username** (login page): the usernames saved with an email are emailed to it. The reply is the same
+  whether or not the email is known. At most 3 requests an hour per email (10 per network address). If email is not set up (no SMTP secrets), no codes are asked for.
 
 ## History and logs
 

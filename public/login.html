@@ -30,7 +30,7 @@
         </label>
         <p class="form-error" id="err" role="alert"></p>
         <button class="btn primary" id="go" type="submit">Log in</button>
-        <button type="button" class="linkish forgot-link" id="forgotLink">Forgot password?</button>
+        <p class="forgot-links"><button type="button" class="linkish" id="forgotLink">Forgot password?</button><button type="button" class="linkish" id="forgotUserLink">Forgot username?</button></p>
         <a class="back" href="/">← Back to the schedule</a>
       </form>
       <form id="forgotForm" class="stack-gap" novalidate hidden>
@@ -55,6 +55,16 @@
         <button type="button" class="linkish" id="fResend" hidden>Send a new code</button>
         <button type="button" class="linkish" id="fBack">← Back to log in</button>
       </form>
+      <form id="userForm" class="stack-gap" novalidate hidden>
+        <p class="hint" style="margin:0">Enter the email saved on your login. We'll email your username to it.</p>
+        <label class="f">Email
+          <input id="uMail" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <p class="notice wait" style="margin:0" id="uNote" hidden></p>
+        <p class="form-error" id="uErr" role="alert"></p>
+        <button class="btn primary" id="uGo" type="submit">Email me my username</button>
+        <button type="button" class="linkish" id="uBack">← Back to log in</button>
+      </form>
     </div>
   </main>
   <script src="lib.js"></script>
@@ -69,6 +79,27 @@
       if (on) { $('fUser').value = $('username').value.trim(); $('fStep2').hidden = true; $('fResend').hidden = true; $('fGo').textContent = 'Email me a code'; $('fErr').textContent = ''; $('fUser').focus(); }
     };
     $('forgotLink').addEventListener('click', () => showForgot(true));
+    // Forgot username: it is emailed to the saved email.
+    const showUser = (on) => {
+      $('loginForm').hidden = on; $('userForm').hidden = !on;
+      document.querySelector('.login-card h1').textContent = on ? 'Forgot username' : 'Log in';
+      if (on) { $('uNote').hidden = true; $('uErr').textContent = ''; $('uMail').focus(); }
+    };
+    $('forgotUserLink').addEventListener('click', () => showUser(true));
+    $('uBack').addEventListener('click', () => showUser(false));
+    $('userForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('uErr').textContent = ''; $('uNote').hidden = true;
+      const mail = $('uMail').value.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) { $('uErr').textContent = 'Please enter a valid email.'; return; }
+      $('uGo').disabled = true;
+      try {
+        await MCG.api('/api/username/forgot', { method: 'POST', body: { email: mail } });
+        $('uNote').textContent = `If a login has ${mail} saved, we have emailed its username to it. Check your inbox (and spam).`;
+        $('uNote').hidden = false;
+      } catch (x) { $('uErr').textContent = x.message; }
+      finally { $('uGo').disabled = false; }
+    });
     $('fBack').addEventListener('click', () => showForgot(false));
     const sendCode = async () => {
       const r = await MCG.api('/api/password/forgot', { method: 'POST', body: { username: $('fUser').value.trim() } });
