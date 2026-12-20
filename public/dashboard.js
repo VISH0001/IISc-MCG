@@ -155,6 +155,7 @@
       myBan = meR.ban;
       book.offset = s.server_ms - Date.now(); // difference between this phone's clock and the server's
       book.openAt = s.booking.state === 'scheduled' ? s.booking.open_at : s.booking.ext_open_at || null;
+      book.limAt = s.booking.lim_at || null;
       const b = s.booking, per = s.teams_per_slot || 2;
       const inCycle = (d) => (!b.cycle_start || d >= b.cycle_start) && (!b.until || d <= b.until);
       const used = mine.bookings.filter((x) => inCycle(x.date)).length;
@@ -163,7 +164,7 @@
       if (myBan) notes += `<p class="notice bad">Your team is ${esc(banLine(myBan).replace(/^B/, 'b'))}. You cannot book slots${myBan.until ? ' until the ban ends' : ''}. Please contact an admin.</p>`;
       notes += squadBanner(mine.bookings.filter((x) => x.date >= n.date), mine.min_squad, mine.server_ms);
       const later = (d) => !!(b.ext_from && d >= b.ext_from); // extra days of an extended cycle, not open yet
-      if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))}${b.ext_open_at ? ' <span id="countdown"></span>' : ''} Your team can book ${b.per_team} ${b.per_team === 1 ? 'slot' : 'slots'} in this cycle and has booked ${used}. Each player can play ${b.player_limit} ${b.player_limit === 1 ? 'match' : 'matches'} in the cycle.</p>`;
+      if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))}${b.ext_open_at ? ' <span id="countdown"></span>' : ''} Your team can book ${b.per_team} ${b.per_team === 1 ? 'slot' : 'slots'} in this cycle and has booked ${used}.${b.lim_at && b.lim_per_team !== b.per_team ? ` From ${esc(fmtMoment(b.lim_at))}, each team can book ${b.lim_per_team} ${b.lim_per_team === 1 ? 'slot' : 'slots'}.` : ''} Each player can play ${b.player_limit} ${b.player_limit === 1 ? 'match' : 'matches'} in the cycle.</p>`;
       else if (b.state === 'scheduled') notes += `<p class="notice wait">${esc(bookingLine(b))} <span id="countdown"></span></p>`;
       else notes += `<p class="notice wait">${esc(bookingLine(b))}</p>`;
       const live = b.state === 'open' || b.state === 'scheduled';
@@ -190,13 +191,14 @@
       return `<h2>Book a slot</h2>${notes}${groups || '<p class="empty-note">There are no slots to show yet.</p>'}`;
     },
     bind() {
-      // Waiting for booking to open: count down, then refresh by itself the moment it opens.
-      if (book.openAt) {
+      // Waiting for booking to open: count down, then refresh by itself the moment it opens
+      // (or the moment a scheduled limit change comes in).
+      if (book.openAt || book.limAt) {
         const tick = () => {
-          const left = book.openAt - (Date.now() + book.offset);
+          const left = book.openAt ? book.openAt - (Date.now() + book.offset) : Infinity;
           const el = document.getElementById('countdown');
-          if (left <= 0) { clearInterval(timer); timer = null; return refresh(); }
-          if (el) el.textContent = `Opens in ${MCG.leftText(left)}.`;
+          if (left <= 0 || (book.limAt && book.limAt <= Date.now() + book.offset)) { clearInterval(timer); timer = null; return refresh(); }
+          if (el && book.openAt) el.textContent = `Opens in ${MCG.leftText(left)}.`;
         };
         tick(); timer = setInterval(tick, 1000);
       }
@@ -735,6 +737,7 @@
             : 'Captains cannot book right now.'}</span>
           <span>Current cycle: <b>${esc(cycle)}</b></span>
           ${s.ext_from ? `<span>Extra days <b>${esc(s.ext_from === s.until ? longDay(s.until) : `${longDay(s.ext_from)} to ${longDay(s.until)}`)}</b> open for booking on <b>${esc(fmtMoment(s.ext_open_at))}</b>.</span>` : ''}
+          ${s.lim_at ? `<span>From <b>${esc(fmtMoment(s.lim_at))}</b>: each team can book <b>${s.lim_per_team}</b> ${s.lim_per_team === 1 ? 'slot' : 'slots'} in a cycle${s.lim_player ? `, and each player can play <b>${s.lim_player}</b> ${s.lim_player === 1 ? 'match' : 'matches'}` : ''}. <button type="button" class="linkish" data-act="lim-cancel">Cancel this change</button></span>` : ''}
           <span>Each team can book ${s.per_team} ${s.per_team === 1 ? 'slot' : 'slots'} in a cycle. Each player can play ${s.player_limit} ${s.player_limit === 1 ? 'match' : 'matches'} in a cycle. Cancellations close ${s.cancel_hours} h before each match. Squads are due before the start and can be changed until ${s.squad_hours} h after the match.</span>
         </div>
         <div class="win-actions">
@@ -784,6 +787,16 @@
             <label class="f">Captains can still change squads for (hours after the match ends)<input name="squad_hours" type="number" min="0" max="336" step="1" value="${s.squad_hours}" required></label>
           </div>
           <button class="btn primary" type="submit">Save limits</button>
+        </form>
+        <form class="card stack-gap" data-form="limlater" novalidate style="margin-top:16px">
+          <h3 style="margin:0">Change the slot limit at a set time</h3>
+          <p class="hint" style="margin:0">At the time you pick, the number of slots each team can book in a cycle changes by itself. Bookings already made stay as they are.${s.lim_at ? ' Saving replaces the change already scheduled.' : ''}</p>
+          <div class="grid-form">
+            <label class="f">Change at (India time)<input name="lim_at" type="datetime-local" value="${esc(s.lim_at ? toLocalInput(s.lim_at) : `${addDays(nowIST().date, 1)}T09:00`)}" required></label>
+            <label class="f">Slots each team can book in a cycle<input name="lim_per_team" type="number" min="1" max="50" step="1" value="${s.lim_per_team || s.per_team + 1}" required></label>
+            <label class="f">Matches each player can play in a cycle (empty = leave as it is)<input name="lim_player" type="number" min="1" max="50" step="1" value="${s.lim_player || ''}"></label>
+          </div>
+          <button class="btn primary" type="submit">${s.lim_at ? 'Save the change' : 'Schedule the change'}</button>
         </form>`;
     },
     bind() {
@@ -795,6 +808,10 @@
           const f = panel.querySelector(`.win-form[data-form="${show.dataset.target}"]`);
           if (!f.hidden) f.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
           return;
+        }
+        const limCancel = e.target.closest('[data-act="lim-cancel"]');
+        if (limCancel && confirm('Cancel the scheduled limit change? The limits stay as they are now.')) {
+          return run(limCancel, () => put({ mode: 'keep', limit_change: null }, 'Scheduled change cancelled'));
         }
         const stop = e.target.closest('[data-act="stop"]');
         if (stop && confirm('Stop booking now? Captains will not be able to book until you start or schedule booking again. Bookings already made stay as they are.')) {
@@ -821,6 +838,11 @@
         if (kind === 'cycle') {
           if (f.until < nowIST().date && !confirm('This end date has already passed, so the cycle ends now and captains can no longer book. Continue?')) return;
           return run(btn, () => put({ mode: 'keep', cycle_start: f.cycle_start || null, until: f.until }, 'Cycle dates saved'));
+        }
+        if (kind === 'limlater') {
+          if (!f.lim_at) return toast('Please pick when the limit changes.', true);
+          if (!f.lim_per_team) return toast('Please enter the number of slots each team can book.', true);
+          return run(btn, () => put({ mode: 'keep', limit_change: { at: f.lim_at, per_team: Number(f.lim_per_team), player_limit: f.lim_player === '' ? null : Number(f.lim_player) } }, 'Limit change scheduled'));
         }
         if (kind === 'limits') return run(btn, () => put({ mode: 'keep', per_team: Number(f.per_team), player_limit: f.player_limit === '' ? null : Number(f.player_limit), cancel_hours: Number(f.cancel_hours), squad_hours: Number(f.squad_hours) }, 'Limits saved'));
       };

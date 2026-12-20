@@ -698,6 +698,26 @@ async function ensureDatabase(env) {
 async function getSettings(env) {
   const { results } = await env.DB.prepare('SELECT name, val FROM settings').all();
   const s = Object.fromEntries(results.map((r) => [r.name, r.val]));
+  // A limit change scheduled for a set time: once the time has come it becomes the limit. The first request after
+  // that moment writes it in (taking lim_at first, so only one request does) and logs it.
+  if (s.lim_at && Date.now() >= Number(s.lim_at)) {
+    const due = { per_team: s.lim_per_team, player_limit: s.lim_player };
+    s.per_team = due.per_team || s.per_team;
+    if (due.player_limit) s.player_limit = due.player_limit;
+    try {
+      const won = await env.DB.prepare(`DELETE FROM settings WHERE name = 'lim_at' AND val = ? RETURNING val`).bind(s.lim_at).first();
+      if (won) {
+        const put = (name, val) => env.DB.prepare('INSERT OR REPLACE INTO settings (name, val) VALUES (?, ?)').bind(name, val);
+        await env.DB.batch([
+          ...(due.per_team ? [put('per_team', due.per_team)] : []),
+          ...(due.player_limit ? [put('player_limit', due.player_limit)] : []),
+          env.DB.prepare(`DELETE FROM settings WHERE name IN ('lim_per_team', 'lim_player')`),
+        ]);
+        await act(env, null, 'Changed limits as scheduled', [due.per_team && `slots per team ${due.per_team}`, due.player_limit && `matches per player ${due.player_limit}`].filter(Boolean).join(', '));
+      }
+    } catch (e) { console.error('scheduled limit change failed', e); }
+    delete s.lim_at;
+  }
   const openAt = s.open_at ? Number(s.open_at) : null;
   const until = s.until || null;
   const perTeam = Math.max(1, Number(s.per_team) || 2);
@@ -712,6 +732,8 @@ async function getSettings(env) {
   return {
     state, open_at: openAt, cycle_start: s.cycle_start || null, until, per_team: perTeam,
     ext_from: extPending ? s.ext_from : null, ext_open_at: extPending ? extAt : null,
+    lim_at: s.lim_at ? Number(s.lim_at) : null, lim_per_team: s.lim_at && s.lim_per_team ? Number(s.lim_per_team) : null,
+    lim_player: s.lim_at && s.lim_player ? Number(s.lim_player) : null,
     player_limit: playerLimitSet || perTeam, player_limit_set: playerLimitSet,
     cancel_hours: num(s.cancel_hours, 24), squad_hours: num(s.squad_hours, 48),
   };
@@ -1214,6 +1236,27 @@ async function api(request, env, url, ctx = {}) {
         if (!Number.isInteger(pl) || pl < 1 || pl > 50) fail(400, 'The player limit must be a whole number from 1 to 50.');
         if (pl !== cur.player_limit_set) { stmts.push(put('player_limit', String(pl))); notes.push(`matches per player ${pl}`); }
       }
+    }
+    // A limit change at a set time: { at: 'YYYY-MM-DDTHH:MM' (India time), per_team, player_limit (empty = leave as it is) },
+    // or null to cancel the one waiting.
+    if (body.limit_change === null) {
+      if (cur.lim_at) { stmts.push(env.DB.prepare(`DELETE FROM settings WHERE name IN ('lim_at', 'lim_per_team', 'lim_player')`)); notes.push('scheduled limit change cancelled'); }
+    } else if (body.limit_change !== undefined) {
+      const lc = body.limit_change || {};
+      if (typeof lc.at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(lc.at)) fail(400, 'Please pick when the limit changes.');
+      const at = Date.parse(lc.at + ':00Z') - IST_OFFSET_MS;
+      if (!(at > Date.now())) fail(400, 'The time of the change must be in the future.');
+      const perTeam = Number(lc.per_team);
+      if (!Number.isInteger(perTeam) || perTeam < 1 || perTeam > 50) fail(400, 'Slots per team must be a whole number from 1 to 50.');
+      let pl = null;
+      if (lc.player_limit !== undefined && lc.player_limit !== null && lc.player_limit !== '') {
+        pl = Number(lc.player_limit);
+        if (!Number.isInteger(pl) || pl < 1 || pl > 50) fail(400, 'The player limit must be a whole number from 1 to 50.');
+      }
+      if (perTeam === cur.per_team && (pl === null || pl === cur.player_limit)) fail(400, 'The limits are already set to these numbers.');
+      stmts.push(put('lim_at', String(at)), put('lim_per_team', String(perTeam)), put('lim_player', pl === null ? '' : String(pl)));
+      if (action === 'Changed booking rules' && !notes.length) action = 'Scheduled a limit change';
+      notes.push(`from ${momentText(at)}: slots per team ${perTeam}${pl === null ? '' : `, matches per player ${pl}`}`);
     }
     if (stmts.length) { await env.DB.batch(stmts); await act(env, me, action, notes.join(', ')); }
     return json(await getSettings(env));
