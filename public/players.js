@@ -14,7 +14,7 @@
   // Designation comes first; it decides which number is asked for.
   const DESIGNATIONS = [['student', 'Student'], ['ra', 'RA / Postdoc etc.'], ['faculty', 'Faculty'], ['officer', 'Officer']];
   const NUMBER = {
-    student: { label: 'SR No.', mode: 'numeric', max: 5 },
+    student: { label: 'SR No. (last 5 digits)', mode: 'numeric', max: 5 },
     ra: { label: 'Gymkhana membership No.', mode: 'text', max: 20 },
   };
   const designationName = (p) => (DESIGNATIONS.find(([k]) => k === p.designation) || [])[1] || (p.id_type === 'na' ? 'Faculty / Officer' : '');
