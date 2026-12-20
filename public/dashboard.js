@@ -626,14 +626,18 @@
         </form></li>`).join('');
       const count = (d) => all.filter((s) => s.weekday === d).length;
       const day = all.filter((s) => s.weekday === slotDay);
-      const items = day.map((s) => `<li class="item"><div class="main"><b>${esc(range(s.start, s.end))}</b><span class="sub">${esc(s.label) || 'No name'}</span></div>
+      // the other days that have a slot at exactly the same time: the change can go to them too
+      const sameOn = (s) => WEEK_ORDER.filter((d) => d !== slotDay && all.some((x) => x.weekday === d && x.start === s.start && x.end === s.end));
+      const items = day.map((s) => { const others = sameOn(s); return `<li class="item"><div class="main"><b>${esc(range(s.start, s.end))}</b><span class="sub">${esc(s.label) || 'No name'}${others.length ? ` · also on ${others.length === 6 ? 'every other day' : others.map((d) => WEEKDAYS[d].slice(0, 3)).join(', ')}` : ''}</span></div>
         <div class="acts"><button class="btn small" data-act="edit" type="button">Edit</button><button class="btn danger small" data-act="del" data-id="${s.id}" type="button">Delete</button></div>
         <form class="grid-form" data-form="edit" data-id="${s.id}" style="flex:1 1 100%" hidden novalidate>
           <label class="f">Slot name<input name="label" maxlength="40" value="${esc(s.label)}"></label>
           <label class="f">Starts<input name="start" type="time" value="${esc(s.start)}" required></label>
           <label class="f">Ends<input name="end" type="time" value="${esc(s.end === '24:00' ? '00:00' : s.end)}" required></label>
+          ${others.length ? `<div style="grid-column:1/-1"><p class="hint" style="margin:0 0 6px">Make the same change to this slot on <button class="btn small" type="button" data-act="also-all">Every day</button></p>
+            <div class="checks">${others.map((d) => `<label><input type="checkbox" name="also" value="${d}">${WEEKDAYS[d].slice(0, 3)}</label>`).join('')}</div></div>` : ''}
           <button class="btn primary" type="submit">Save</button>
-        </form></li>`).join('');
+        </form></li>`; }).join('');
       const dayChecks = (name, checked) => `<div class="checks">${WEEK_ORDER.map((d) => `<label><input type="checkbox" name="${name}" value="${d}"${checked(d) ? ' checked' : ''}>${WEEKDAYS[d].slice(0, 3)}</label>`).join('')}</div>`;
       return `<h2>Slots</h2>
         <p class="hint">Slots repeat every week on their day until you change them. Changes count from today onwards: past dates keep the slots they had, and bookings already made keep their times.</p>
@@ -677,6 +681,8 @@
         const ed = e.target.closest('[data-act="edit"]');
         if (ed) { const f = ed.closest('.item').querySelector('form'); f.hidden = !f.hidden; return; }
         if (e.target.closest('[data-act="all"]')) { panel.querySelectorAll('input[name="days"]').forEach((c) => (c.checked = true)); return; }
+        const alsoAll = e.target.closest('[data-act="also-all"]');
+        if (alsoAll) { alsoAll.closest('form').querySelectorAll('input[name="also"]').forEach((c) => (c.checked = true)); return; }
         const del = e.target.closest('[data-act="del"]');
         if (del && confirm('Delete this slot from today onwards? Past dates keep it, and bookings already made stay.')) run(del, async () => { await api(`/api/slots/${del.dataset.id}`, { method: 'DELETE' }); toast('Slot deleted'); refresh(); });
         const dd = e.target.closest('[data-act="del-date"]');
@@ -686,7 +692,13 @@
         e.preventDefault();
         const form = e.target, btn = form.querySelector('button[type="submit"]'), kind = form.dataset.form;
         const f = fields(form);
-        if (kind === 'edit') return run(btn, async () => { await api(`/api/slots/${form.dataset.id}`, { method: 'PUT', body: f }); toast('Slot saved'); refresh(); });
+        if (kind === 'edit') {
+          const weekdays = [...form.querySelectorAll('input[name="also"]:checked')].map((c) => Number(c.value));
+          return run(btn, async () => {
+            const r = await api(`/api/slots/${form.dataset.id}`, { method: 'PUT', body: { label: f.label, start: f.start, end: f.end, weekdays } });
+            toast(r.changed > 1 ? `Slot saved on ${r.changed} days` : 'Slot saved'); refresh();
+          });
+        }
         if (kind === 'add') {
           const weekdays = [...form.querySelectorAll('input[name="days"]:checked')].map((c) => Number(c.value));
           return run(btn, async () => { await api('/api/slots', { method: 'POST', body: { ...f, weekdays } }); toast('Slot added'); refresh(); });

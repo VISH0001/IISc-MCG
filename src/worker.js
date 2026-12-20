@@ -1340,17 +1340,33 @@ async function api(request, env, url, ctx = {}) {
     if (!slot || !activeNow(slot)) fail(404, 'That slot no longer exists.');
     const started = !slot.single && (!slot.valid_from || slot.valid_from < now.date); // it already applied to past dates
     if (method === 'PUT') {
-      const { start, end, label } = slotTimes(await readBody(request));
-      const clash = await slotClash({ weekday: slot.weekday, date: slot.single ? slot.valid_from : null, start, end, except: id });
-      if (clash) fail(409, clash);
-      if (started) {
-        await env.DB.batch([
-          env.DB.prepare('UPDATE slots SET valid_to = ? WHERE id = ?').bind(yesterday, id),
-          env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label, valid_from) VALUES (?, ?, ?, ?, ?)').bind(slot.weekday, start, end, label, now.date),
-        ]);
-      } else await env.DB.prepare('UPDATE slots SET start_time = ?, end_time = ?, label = ? WHERE id = ?').bind(start, end, label, id).run();
-      await act(env, me, 'Changed slot', `${slotName(slot)} → ${t12(start)}–${t12(end)}${label ? ` (${label})` : ''}${slot.single ? '' : `, from ${nice(now.date)}`}`);
-      return json({ ok: true });
+      const body = await readBody(request);
+      const { start, end, label } = slotTimes(body);
+      // A weekly slot's change can also go to the slot at the same time on other days (weekdays: the other days).
+      const targets = [slot];
+      if (!slot.single && Array.isArray(body.weekdays)) {
+        const days = [...new Set(body.weekdays.map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6 && d !== slot.weekday);
+        if (days.length) {
+          const { results } = await env.DB.prepare(`SELECT * FROM slots WHERE single = 0 AND weekday IN (${days.map(() => '?').join(',')})
+              AND start_time = ? AND end_time = ? AND (valid_to IS NULL OR valid_to >= ?)`).bind(...days, slot.start_time, slot.end_time, now.date).all();
+          const missing = days.filter((d) => !results.some((r) => r.weekday === d));
+          if (missing.length) fail(409, `There is no ${t12(slot.start_time)}–${t12(slot.end_time)} slot on ${missing.map((d) => DAY[d]).join(', ')}.`);
+          targets.push(...results);
+        }
+      }
+      for (const t of targets) {
+        const clash = await slotClash({ weekday: t.weekday, date: t.single ? t.valid_from : null, start, end, except: t.id });
+        if (clash) fail(409, clash);
+      }
+      await env.DB.batch(targets.flatMap((t) => (!t.single && (!t.valid_from || t.valid_from < now.date)) // it already applied to past dates
+        ? [env.DB.prepare('UPDATE slots SET valid_to = ? WHERE id = ?').bind(yesterday, t.id),
+          env.DB.prepare('INSERT INTO slots (weekday, start_time, end_time, label, valid_from) VALUES (?, ?, ?, ?, ?)').bind(t.weekday, start, end, label, now.date)]
+        : [env.DB.prepare('UPDATE slots SET start_time = ?, end_time = ?, label = ? WHERE id = ?').bind(start, end, label, t.id)]));
+      const what = targets.length > 1
+        ? `${[...targets].sort((x, y) => ((x.weekday + 6) % 7) - ((y.weekday + 6) % 7)).map((t) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][t.weekday]).join(', ')} ${t12(slot.start_time)}–${t12(slot.end_time)}${slot.label ? ` (${slot.label})` : ''}`
+        : slotName(slot);
+      await act(env, me, 'Changed slot', `${what} → ${t12(start)}–${t12(end)}${label ? ` (${label})` : ''}${slot.single ? '' : `, from ${nice(now.date)}`}`);
+      return json({ ok: true, changed: targets.length });
     }
     if (method === 'DELETE') {
       if (started) await env.DB.prepare('UPDATE slots SET valid_to = ? WHERE id = ?').bind(yesterday, id).run();

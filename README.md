@@ -49,6 +49,9 @@ Live site: https://mcg.iisc.workers.dev/
   extra days. Booking for the days already in the cycle carries on meanwhile. Slot and player limits count across
   the whole cycle (extra days included). Moving the end date back before the extra days removes the extension;
   starting or scheduling a new cycle clears it too. No "place free" alerts go out for extra days that are not open yet.
+- **Edit a slot on every day at once**: when editing a weekly slot, admins can tick the other days that have a slot at
+  the same time (or tap Every day) and the new time and name go to all of them together. If any chosen day would
+  overlap another slot, nothing is changed. Past dates keep their old times.
 - **Change the slot limit at a set time**: admins can schedule a new number of slots per team (and, optionally, matches
   per player) for a date and time. It takes effect by itself at that moment, is logged as "Changed limits as
   scheduled", and can be cancelled or replaced before then. Captains see the coming change on their Book page.
