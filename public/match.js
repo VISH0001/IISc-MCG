@@ -78,7 +78,7 @@
         <p class="hint" style="margin:0 0 8px">Squad changes close ${esc(fmtMoment(h.deadline))}.</p>
         ${h.entries.length ? `<ul class="list log">${h.entries.map((e) => `<li class="log-row">
           <time>${esc(fmtMoment(e.at))}<br><span class="sub">${esc(when(e.at, h))}</span></time>
-          <span><b>${esc(e.who || 'unknown')}</b> <span class="role-tag">${esc({ ceo: 'CEO', admin: 'Admin', captain: 'Captain' }[e.role] || e.role)}</span></span>
+          <span><b>${esc(e.who || 'unknown')}</b> <span class="role-tag">${esc({ ceo: 'Main admin', admin: 'Admin', captain: 'Captain' }[e.role] || e.role)}</span></span>
           <span class="what">${e.added.length ? `<b>Added:</b> ${esc(e.added.join(', '))}<br>` : ''}${e.removed.length ? `<b>Removed:</b> ${esc(e.removed.join(', '))}<br>` : ''}${!e.added.length && !e.removed.length ? 'Saved with no changes<br>' : ''}
             <details><summary>Squad after this save (${e.players.length})</summary>${esc(e.players.join(', '))}</details></span></li>`).join('')}</ul>`
           : '<p class="empty-note">No squad has been saved for this booking yet.</p>'}`;

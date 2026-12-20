@@ -110,7 +110,9 @@ Never put these values in this repository.
 - Every login (captains, admins and the CEO) can be open on at most two devices: one phone or tablet and one
   computer. Logging in (details confirmed, code entered where needed) on another device of the same kind logs out
   the older one.
-- The CEO login does not need a code. If email is not set up (no SMTP secrets), no codes are asked for.
+- The main admin login (username CEO, shown on the site only as "Main admin") does not need a code.
+- **Forgot password** (login page): a 6-digit code goes to the email saved on the login; with it a new password is
+  set and every device is logged out. Logins that never saved their details cannot use it; an admin resets them. If email is not set up (no SMTP secrets), no codes are asked for.
 
 ## History and logs
 

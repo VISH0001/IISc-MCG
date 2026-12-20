@@ -6,7 +6,7 @@
   let me = null, myBan = null, seq = 0, timer = null;
 
   const TABS = MCG.TABS;
-  const ROLE = { ceo: 'CEO', admin: 'Admin', captain: 'Captain' };
+  const ROLE = { ceo: 'Main admin', admin: 'Admin', captain: 'Captain' };
   const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
 
   const tabs = () => TABS[me.role];
@@ -80,7 +80,7 @@
     const errs = await api('/api/server-errors').then((r) => r.errors).catch(() => []);
     const problems = errs.length ? `<details class="card"><summary><b>Server problems (${errs.length})</b> <span class="sub">Send a screenshot of these if something is not working</span></summary>
         <ul class="list log" style="margin-top:10px">${errs.map((x) => `<li class="log-row"><time>${esc(stamp(x.at))}<br>ref ${x.id}</time><span><b>${esc(x.method)} ${esc(x.path)}</b>${x.user ? ` · ${esc(x.user)}` : ''}</span><span class="what" style="font-size:13px;white-space:pre-wrap">${esc(x.message.split('\n').slice(0, 4).join('\n'))}</span></li>`).join('')}</ul></details>` : '';
-    return `<div class="card stack-gap"><h3 style="margin:0">Email sending (CEO)</h3>${status}</div>${problems}`;
+    return `<div class="card stack-gap"><h3 style="margin:0">Email sending</h3>${status}</div>${problems}`;
   }
   function emailClick(e) {
     const t = e.target.closest('[data-act="email-test"]');
@@ -314,7 +314,7 @@
   const account = {
     async load() {
       return `<h2>Account</h2>
-        <p class="hint">Logged in as <b>${esc(me.username)}</b> (${ROLE[me.role]})${me.team ? ` · Team: ${esc(me.team)}` : ''}</p>
+        <p class="hint">Logged in as <b>${esc(me.role === 'ceo' ? me.name || 'Main admin' : me.username)}</b> (${ROLE[me.role]})${me.team ? ` · Team: ${esc(me.team)}` : ''}</p>
         <form class="card stack-gap" data-form="details" style="max-width:640px" novalidate>
           <h3 style="margin:0">Your details</h3>
           ${me.role === 'captain' ? `<p class="hint" style="margin:0">Shown on the public <a href="/captains">Teams' Captains</a> page.</p>` : ''}
@@ -954,7 +954,7 @@
       const items = list.map((a) => `<li class="item"><div class="main"><b>${esc(a.name || a.username)}</b><span class="sub" style="display:block">Username: ${esc(a.username)}</span><span class="sub" style="display:block">${contact(a)}</span></div>
         <div class="acts"><button class="btn small" data-act="hist" data-id="${a.id}" type="button">History</button><button class="btn small" data-act="pw" data-id="${a.id}" data-name="${esc(a.username)}" type="button">New password</button>
         <button class="btn danger small" data-act="del" data-id="${a.id}" data-name="${esc(a.username)}" type="button">Delete</button></div><div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('');
-      return `<h2>Admins</h2><p class="hint">Only the CEO can see this. Admins can do everything except manage other admins.</p>
+      return `<h2>Admins</h2><p class="hint">Only you can see this. Admins can do everything except manage other admins.</p>
         <form class="card stack-gap" data-form="create" novalidate>
           <h3 style="margin:0">New admin</h3>
           <div class="grid-form">
@@ -982,8 +982,8 @@
     async load() {
       const r = await api(`/api/activity?who=${logWho}`);
       activity.next = r.next;
-      return `<h2>Activity log</h2><p class="hint">Everything admins, the CEO and captains have done on the site, newest first.</p>
-        <div class="chooser">${[['all', 'Everyone'], ['staff', 'Admins and CEO'], ['captains', 'Captains']].map(([k, l]) => `<button type="button" data-who="${k}" aria-pressed="${k === logWho}">${l}</button>`).join('')}</div>
+      return `<h2>Activity log</h2><p class="hint">Everything done on the site, newest first.</p>
+        <div class="chooser">${[['all', 'Everyone'], ['staff', 'Admins'], ['captains', 'Captains']].map(([k, l]) => `<button type="button" data-who="${k}" aria-pressed="${k === logWho}">${l}</button>`).join('')}</div>
         <ul class="list log" data-log>${activity.rows(r.entries) || '<li class="empty-note">Nothing yet.</li>'}</ul>
         <button class="btn" type="button" data-act="more" style="margin-top:12px"${r.next ? '' : ' hidden'}>Show older</button>`;
     },
@@ -1041,7 +1041,7 @@
 
   const VIEWS = { book, mine, account, players, bookings, history, squads, slots, window: bookingWindow, captains, bans, admins, activity };
 
-  function drawWho() { $('who').innerHTML = `${esc(me.name || me.username)}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`; }
+  function drawWho() { $('who').innerHTML = `${esc(me.name || (me.role === 'ceo' ? '' : me.username))}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`; }
   let confirmed = false;
   addEventListener('hashchange', () => { if (me && confirmed) show(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

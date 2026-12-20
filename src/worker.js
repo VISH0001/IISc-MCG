@@ -97,6 +97,10 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS squad_history_by_booking ON squad_history (booking_id, id)`,
   // Unexpected server errors, so the CEO can see what went wrong.
   `CREATE TABLE IF NOT EXISTS server_errors (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, method TEXT, path TEXT, user TEXT, message TEXT)`,
+  // Forgotten passwords: a 6-digit code emailed to the login's saved email.
+  `CREATE TABLE IF NOT EXISTS password_resets (
+     user_id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+     sent_at INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 1, first_sent INTEGER NOT NULL)`,
 ];
 
 // Columns added after the first version. Older databases get them on the next visit.
@@ -245,14 +249,15 @@ const publicUser = (u) => ({ id: u.id, username: u.username, role: u.role, team:
 const isStaff = (u) => u && (u.role === 'ceo' || u.role === 'admin');
 
 // ---------- activity log ----------
+// How a person is named in logs and histories. The main admin's username is never shown.
+const whoName = (me) => (!me ? 'system' : me.role === 'ceo' ? me.name || 'Main admin' : me.name ? `${me.name} (${me.username})` : me.username);
 async function act(env, me, action, detail = '') {
   try {
     await env.DB.prepare('INSERT INTO activity (at, user_id, username, role, action, detail) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(Date.now(), me ? me.id : null, me ? (me.name ? `${me.name} (${me.username})` : me.username) : 'system', me ? me.role : 'system', action, String(detail).slice(0, 1000)).run();
+      .bind(Date.now(), me ? me.id : null, whoName(me), me ? me.role : 'system', action, String(detail).slice(0, 1000)).run();
   } catch (e) { console.error('log failed', e); }
 }
 
-const whoName = (me) => (me ? (me.name ? `${me.name} (${me.username})` : me.username) : 'system');
 const bookingHistory = (env, me, action, b, players = []) => env.DB.prepare(`INSERT INTO booking_history
     (at, booking_id, date, start_time, end_time, label, team, captain_id, action, user_id, who, role, players) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
   .bind(Date.now(), b.id || null, b.date, b.start_time, b.end_time, b.label || '', b.team, b.captain_id || null, action, me ? me.id : null, whoName(me), me ? me.role : 'system', JSON.stringify(players));
@@ -557,6 +562,7 @@ async function sendReminders(env) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM outbox WHERE created_at < ?').bind(Date.now() - 30 * 86400000),
     env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(Date.now() - 86400000),
+    env.DB.prepare('DELETE FROM password_resets WHERE expires_at < ?').bind(Date.now() - 86400000),
   ]);
   return deliverAlerts(env, 35);
 }
@@ -633,6 +639,19 @@ async function addMissingColumns(env) {
   try { await env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS players_unique_sr ON players (id_number) WHERE id_type = 'sr'`).run(); }
   catch (e) { console.error('SR index not created (duplicate SR numbers already saved?)', e); }
 }
+// The word "CEO" is no longer shown: rename it in names already stored (once).
+async function renameMainAdmin(env) {
+  if (await env.DB.prepare(`SELECT 1 AS x FROM settings WHERE name = 'main_admin_named'`).first()) return;
+  const fix = (table, col) => [
+    env.DB.prepare(`UPDATE ${table} SET ${col} = replace(${col}, ' (CEO)', '') WHERE role = 'ceo'`),
+    env.DB.prepare(`UPDATE ${table} SET ${col} = 'Main admin' WHERE role = 'ceo' AND ${col} = 'CEO'`),
+  ];
+  await env.DB.batch([
+    ...fix('activity', 'username'), ...fix('booking_history', 'who'), ...fix('player_history', 'who'), ...fix('user_history', 'who'), ...fix('squad_history', 'who'),
+    env.DB.prepare(`UPDATE user_history SET action = 'Changed by the main admin' WHERE action = 'Changed by the CEO'`),
+    env.DB.prepare(`INSERT OR REPLACE INTO settings (name, val) VALUES ('main_admin_named', '1')`),
+  ]);
+}
 // Booking history started later: copy in the bookings that already exist, once.
 async function backfillHistory(env) {
   if (await env.DB.prepare(`SELECT 1 AS x FROM settings WHERE name = 'history_backfilled'`).first()) return;
@@ -650,7 +669,7 @@ async function ensureDatabase(env) {
   if (!env.DB) fail(500, 'The database is not connected yet. Check the Cloudflare build log.');
   if (!schemaReady) {
     schemaReady = env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)))
-      .then(() => upgradeBookings(env)).then(() => addMissingColumns(env)).then(() => backfillHistory(env))
+      .then(() => upgradeBookings(env)).then(() => addMissingColumns(env)).then(() => backfillHistory(env)).then(() => renameMainAdmin(env))
       .catch((e) => { schemaReady = null; throw e; });
   }
   await schemaReady;
@@ -945,6 +964,56 @@ async function api(request, env, url, ctx = {}) {
     if (changes.length) await act(env, { ...me, name }, me.name ? 'Updated own details' : 'Added own details', changes.map((c) => `${c.field}: ${c.from || '(none)'} → ${c.to}`).join(' · ') + (newPerson ? ' · logged out on other devices' : ''));
     return json({ ok: true, user: publicUser({ ...me, name, email: mail, phone }), logged_out_others: newPerson });
   }
+  // --- forgot password: a code goes to the email saved on the login; with it, a new password can be set ---
+  // Logins that never saved their details (no email yet) cannot do this: an admin sets a new password for them.
+  const maskEmail = (m) => m.replace(/^(.)(.*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(Math.max(b.length, 2), 6)) + c);
+  if (path === '/api/password/forgot' && method === 'POST') {
+    const body = await readBody(request);
+    const name = typeof body.username === 'string' ? body.username.trim() : '';
+    const u = name && await env.DB.prepare('SELECT id, username, role, name, email FROM users WHERE username = ?').bind(name).first();
+    if (!u) fail(404, 'There is no login with that username.');
+    if (!u.email) fail(400, 'This login has no saved details yet, so its password cannot be reset by email. Please ask an admin to set a new password.');
+    if (!emailReady(env)) fail(503, 'Password reset by email is not available right now. Please ask an admin to set a new password.');
+    const prev = await env.DB.prepare('SELECT * FROM password_resets WHERE user_id = ?').bind(u.id).first();
+    const fresh = !prev || Date.now() - prev.first_sent > HOUR;
+    if (prev && Date.now() - prev.sent_at < 30000) fail(429, 'A code was just sent. Please wait 30 seconds before asking for another.');
+    if (!fresh && prev.sends >= 5) fail(429, 'Too many codes asked for. Please try again in an hour.');
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+    const salt = b64e(crypto.getRandomValues(new Uint8Array(16))), at = Date.now();
+    try {
+      await sendEmail(env, u.email, `Your IISc MCG password reset code: ${code}`,
+        `${u.name ? `Hi ${u.name.split(' ')[0]},\n\n` : ''}Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to set a new password for your login.\n\nIf you did not ask for this, you can ignore this email. Your password stays the same.\n\n— IISc Main Cricket Ground booking site`);
+    } catch (e) { fail(502, `The code could not be emailed: ${e.message}`); }
+    await env.DB.prepare('INSERT OR REPLACE INTO password_resets (user_id, code_hash, salt, expires_at, tries, sent_at, sends, first_sent) VALUES (?, ?, ?, ?, 0, ?, ?, ?)')
+      .bind(u.id, await sha256(code + salt), salt, at + 10 * 60000, at, fresh ? 1 : prev.sends + 1, fresh ? at : prev.first_sent).run();
+    return json({ ok: true, sent_to: maskEmail(u.email) });
+  }
+  if (path === '/api/password/reset' && method === 'POST') {
+    const body = await readBody(request);
+    const name = typeof body.username === 'string' ? body.username.trim() : '';
+    const u = name && await env.DB.prepare('SELECT id, username, role, name FROM users WHERE username = ?').bind(name).first();
+    const r = u && await env.DB.prepare('SELECT * FROM password_resets WHERE user_id = ?').bind(u.id).first();
+    if (!r) fail(400, 'Please ask for a code first.');
+    if (Date.now() > r.expires_at) fail(400, 'That code has expired. Please ask for a new one.');
+    if (r.tries >= 5) fail(429, 'Too many wrong codes. Please ask for a new one.');
+    const code = String(body.code ?? '').replace(/\s/g, '');
+    if (!/^\d{6}$/.test(code) || !sameString(await sha256(code + r.salt), r.code_hash)) {
+      await env.DB.prepare('UPDATE password_resets SET tries = tries + 1 WHERE user_id = ?').bind(u.id).run();
+      fail(400, `That code is not right. ${4 - r.tries > 0 ? `${4 - r.tries} ${4 - r.tries === 1 ? 'try' : 'tries'} left.` : 'Please ask for a new one.'}`);
+    }
+    const { salt, hash } = await hashPassword(password(body.password));
+    // New password: every device is logged out, so log in again with it.
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?').bind(salt, hash, u.id),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(u.id),
+      env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?').bind(u.id),
+      env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(u.id, Date.now(), u.id, whoName(u), u.role, 'Reset password by email', JSON.stringify([{ field: 'Password', from: '', to: 'reset by email code (logged out everywhere)' }])),
+    ]);
+    await act(env, u, 'Reset own password by email');
+    return json({ ok: true, username: u.username });
+  }
+
   if (path === '/api/me/password' && method === 'POST') {
     needUser();
     const body = await readBody(request);
@@ -1316,7 +1385,7 @@ async function api(request, env, url, ctx = {}) {
   // --- import many players at once from a sheet (CEO only). check: true only checks and changes nothing. ---
   if (path === '/api/players/import' && method === 'POST') {
     needUser();
-    if (me.role !== 'ceo') fail(403, 'Only the CEO can import players.');
+    if (me.role !== 'ceo') fail(403, 'Only the main admin can import players.');
     const body = await readBody(request, 600000);
     const rows = Array.isArray(body.rows) ? body.rows : fail(400, 'No rows to import.');
     if (!rows.length) fail(400, 'The sheet has no players in it.');
@@ -1661,7 +1730,7 @@ async function api(request, env, url, ctx = {}) {
     needStaff();
     const body = await readBody(request);
     const role = body.role === 'admin' ? 'admin' : 'captain';
-    if (role === 'admin' && me.role !== 'ceo') fail(403, 'Only the CEO can create admin accounts.');
+    if (role === 'admin' && me.role !== 'ceo') fail(403, 'Only the main admin can create admin accounts.');
     const name = username(body.username), pw = password(body.password);
     const team = role === 'captain' ? text(body.team, 60, 'the team name') : null;
     const { salt, hash } = await hashPassword(pw);
@@ -1675,7 +1744,7 @@ async function api(request, env, url, ctx = {}) {
   if ((m = path.match(/^\/api\/users\/(\d+)\/history$/)) && method === 'GET') {
     needStaff();
     const target = await env.DB.prepare('SELECT id, username, role, team, name, email, phone, created_at FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
-    if (!canManage(target)) fail(403, 'Only the CEO can see this.');
+    if (!canManage(target)) fail(403, 'Only the main admin can see this.');
     const { results } = await env.DB.prepare('SELECT at, who, role, action, changes FROM user_history WHERE user_id = ? ORDER BY id DESC LIMIT 200').bind(target.id).all();
     return json({ user: { id: target.id, username: target.username, team: target.team, name: target.name, email: target.email, phone: target.phone, created_at: target.created_at },
       entries: results.map((h) => ({ ...h, changes: JSON.parse(h.changes || '[]') })) });
@@ -1683,7 +1752,7 @@ async function api(request, env, url, ctx = {}) {
   if ((m = path.match(/^\/api\/users\/(\d+)$/))) {
     needStaff();
     const target = await env.DB.prepare('SELECT id, username, role, team FROM users WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That account no longer exists.');
-    if (!canManage(target)) fail(403, target.role === 'ceo' ? 'The CEO account can only be changed by the CEO, from Account.' : 'Only the CEO can change admin accounts.');
+    if (!canManage(target)) fail(403, target.role === 'ceo' ? 'The main admin account can only be changed from its own Account page.' : 'Only the main admin can change admin accounts.');
     const who = target.team ? `${target.team} (${target.username})` : target.username;
     if (method === 'PUT') {
       const body = await readBody(request);
@@ -1704,7 +1773,7 @@ async function api(request, env, url, ctx = {}) {
       if (target.role === 'captain' && body.team !== undefined && text(body.team, 60, 'the team name') !== target.team) hc.push({ field: 'Team', from: target.team || '', to: text(body.team, 60, 'the team name') });
       if (body.password !== undefined) hc.push({ field: 'Password', from: '', to: 'reset (logged out everywhere)' });
       stmts.push(env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .bind(target.id, Date.now(), me.id, whoName(me), me.role, 'Changed by ' + (me.role === 'ceo' ? 'the CEO' : 'an admin'), JSON.stringify(hc)));
+        .bind(target.id, Date.now(), me.id, whoName(me), me.role, 'Changed by ' + (me.role === 'ceo' ? 'the main admin' : 'an admin'), JSON.stringify(hc)));
       await env.DB.batch(stmts);
       await act(env, me, 'Changed login', `${who}: ${notes.join(', ')}`);
       return json({ ok: true });
@@ -1793,7 +1862,7 @@ async function api(request, env, url, ctx = {}) {
   }
   if (path === '/api/alerts/test-email' && method === 'POST') {
     needUser();
-    if (me.role !== 'ceo') fail(403, 'Only the CEO can send a test email.');
+    if (me.role !== 'ceo') fail(403, 'Only the main admin can send a test email.');
     if (!emailReady(env)) fail(400, 'Email is not set up yet. Add SMTP_USER and SMTP_PASS in Cloudflare first.');
     if (!me.email) fail(400, 'Add your email under Your details first.');
     try {
@@ -1805,7 +1874,7 @@ async function api(request, env, url, ctx = {}) {
 
   if (path === '/api/server-errors' && method === 'GET') {
     needUser();
-    if (me.role !== 'ceo') fail(403, 'Only the CEO can see this.');
+    if (me.role !== 'ceo') fail(403, 'Only the main admin can see this.');
     const { results } = await env.DB.prepare('SELECT id, at, method, path, user, message FROM server_errors ORDER BY id DESC LIMIT 20').all();
     return json({ errors: results });
   }
@@ -1839,7 +1908,7 @@ export default {
       let ref = '';
       try {
         const r = await env.DB.prepare('INSERT INTO server_errors (at, method, path, user, message) VALUES (?, ?, ?, ?, ?)')
-          .bind(Date.now(), request.method, url.pathname, ctx.me ? ctx.me.username : null, message).run();
+          .bind(Date.now(), request.method, url.pathname, ctx.me ? whoName(ctx.me) : null, message).run();
         ref = ` (ref ${r.meta.last_row_id})`;
       } catch {}
       const detail = ctx.me && ctx.me.role === 'ceo' ? ` Details: ${String(e && e.message || e).slice(0, 300)}` : '';
