@@ -100,7 +100,19 @@ Email goes out through an SMTP account, for example a Gmail account with an app 
 Optional: `SMTP_HOST` (default smtp.gmail.com), `SMTP_PORT` (default 465, TLS), `SMTP_FROM_NAME`.
 Never put these values in this repository.
 
-## Logging in with an IISc email (captains and admins)
+## Logging in
+
+- **First login** (no details saved yet): username and the password an admin gave, then the person adds their
+  name, IISc email and mobile, checked with a code sent to that email.
+- **Every login after that**: username only. A 6-digit code goes to the saved email; entering it logs in at once
+  (no details screen). Passwords are not used, except when the site cannot send email: then the password works
+  for 15 minutes so nobody is locked out.
+- **Handing over a login**: the old captain or admin changes the name, email and mobile under Account (code sent
+  to the new email). Other devices are logged out and the next logins use the new email.
+- **Reset login** (admins, for a login whose holder has left): sets a new password, clears the saved details and
+  logs out every device; the next person logs in as on a first login.
+
+## IISc email and codes (captains and admins)
 
 - Captains and admins must use an email ending in iisc.ac.in. On every new login (new browser or after logging
   out), the site emails a 6-digit code to that address; the login completes only after the code is entered.

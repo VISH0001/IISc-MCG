@@ -25,35 +25,23 @@
         <label class="f">Username
           <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
         </label>
-        <label class="f">Password
-          <input id="password" name="password" type="password" autocomplete="current-password" required>
-        </label>
-        <p class="form-error" id="err" role="alert"></p>
-        <button class="btn primary" id="go" type="submit">Log in</button>
-        <p class="forgot-links"><button type="button" class="linkish" id="forgotLink">Forgot password?</button><button type="button" class="linkish" id="forgotUserLink">Forgot username?</button></p>
-        <a class="back" href="/">← Back to the schedule</a>
-      </form>
-      <form id="forgotForm" class="stack-gap" novalidate hidden>
-        <p class="hint" style="margin:0">We'll email a 6-digit code to the email saved on your login. Then you can set a new password.</p>
-        <label class="f">Username
-          <input id="fUser" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-        </label>
-        <div id="fStep2" class="stack-gap" hidden>
-          <p class="notice wait" style="margin:0" id="fNote"></p>
+        <div id="codeStep" class="stack-gap" hidden>
+          <p class="notice wait" style="margin:0" id="codeNote"></p>
           <label class="f">6-digit code from the email
-            <input id="fCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">
+            <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">
           </label>
-          <label class="f">New password
-            <input id="fPass" type="password" autocomplete="new-password" minlength="4">
-          </label>
-          <label class="f">New password again
-            <input id="fPass2" type="password" autocomplete="new-password" minlength="4">
+          <button type="button" class="linkish" id="resend">Send a new code</button>
+        </div>
+        <div id="passStep" class="stack-gap" hidden>
+          <p class="hint" style="margin:0" id="passNote"></p>
+          <label class="f">Password
+            <input id="password" name="password" type="password" autocomplete="current-password">
           </label>
         </div>
-        <p class="form-error" id="fErr" role="alert"></p>
-        <button class="btn primary" id="fGo" type="submit">Email me a code</button>
-        <button type="button" class="linkish" id="fResend" hidden>Send a new code</button>
-        <button type="button" class="linkish" id="fBack">← Back to log in</button>
+        <p class="form-error" id="err" role="alert"></p>
+        <button class="btn primary" id="go" type="submit">Continue</button>
+        <p class="forgot-links"><button type="button" class="linkish" id="forgotUserLink">Forgot username?</button></p>
+        <a class="back" href="/">← Back to the schedule</a>
       </form>
       <form id="userForm" class="stack-gap" novalidate hidden>
         <p class="hint" style="margin:0">Enter the email saved on your login. We'll email your username to it.</p>
@@ -72,13 +60,42 @@
   {
     const $ = (id) => document.getElementById(id);
     MCG.api('/api/me').then((r) => { if (r.user) location.replace('/dashboard'); }).catch(() => {});
-    // Forgot password: a code goes to the login's saved email; with it, a new password is set.
-    const showForgot = (on) => {
-      $('loginForm').hidden = on; $('forgotForm').hidden = !on;
-      document.querySelector('.login-card h1').textContent = on ? 'Forgot password' : 'Log in';
-      if (on) { $('fUser').value = $('username').value.trim(); $('fStep2').hidden = true; $('fResend').hidden = true; $('fGo').textContent = 'Email me a code'; $('fErr').textContent = ''; $('fUser').focus(); }
+    // Logging in: the username first. A login with saved details gets a code by email; a fresh login uses
+    // the password an admin gave it (and then adds its details).
+    let mode = 'start';
+    const device = () => { const ua = navigator.userAgent; return /Mobi|Android|iPhone|iPad|iPod|Tablet|Silk|Kindle/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'mobile' : 'computer'; };
+    const setMode = (m, r = {}) => {
+      mode = m;
+      $('codeStep').hidden = m !== 'code'; $('passStep').hidden = m !== 'password';
+      $('go').textContent = m === 'start' ? 'Continue' : 'Log in';
+      if (m === 'code') { $('codeNote').textContent = `${r.note ? r.note + ' ' : ''}We emailed a 6-digit code to ${r.sent_to}.`; $('code').value = ''; $('code').focus(); }
+      if (m === 'password') { $('passNote').textContent = r.note || (r.first ? 'First time? Use the password your admin gave you. After you save your details, you will get a code by email instead.' : ''); $('password').value = ''; $('password').focus(); }
     };
-    $('forgotLink').addEventListener('click', () => showForgot(true));
+    $('username').addEventListener('input', () => { if (mode !== 'start') setMode('start'); });
+    $('resend').addEventListener('click', async () => {
+      $('err').textContent = '';
+      try { const r = await MCG.api('/api/login/start', { method: 'POST', body: { username: $('username').value.trim() } }); setMode(r.mode, r); } catch (x) { $('err').textContent = x.message; }
+    });
+    $('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('err').textContent = '';
+      const username = $('username').value.trim();
+      if (!username) { $('err').textContent = 'Please enter your username.'; return; }
+      const label = $('go').textContent;
+      $('go').disabled = true; $('go').textContent = mode === 'start' ? 'Please wait…' : 'Logging in…';
+      try {
+        if (mode === 'start') {
+          const r = await MCG.api('/api/login/start', { method: 'POST', body: { username } });
+          $('go').disabled = false; setMode(r.mode, r); return;
+        }
+        if (mode === 'code') await MCG.api('/api/login/code', { method: 'POST', body: { username, code: $('code').value, device: device() } });
+        else await MCG.api('/api/login', { method: 'POST', body: { username, password: $('password').value, device: device() } });
+        location.replace('/dashboard');
+      } catch (x) {
+        $('err').textContent = x.message;
+        $('go').disabled = false; $('go').textContent = label;
+      }
+    });
     // Forgot username: it is emailed to the saved email.
     const showUser = (on) => {
       $('loginForm').hidden = on; $('userForm').hidden = !on;
@@ -99,50 +116,6 @@
         $('uNote').hidden = false;
       } catch (x) { $('uErr').textContent = x.message; }
       finally { $('uGo').disabled = false; }
-    });
-    $('fBack').addEventListener('click', () => showForgot(false));
-    const sendCode = async () => {
-      const r = await MCG.api('/api/password/forgot', { method: 'POST', body: { username: $('fUser').value.trim() } });
-      $('fNote').textContent = `We emailed a code to ${r.sent_to}.`;
-      $('fStep2').hidden = false; $('fResend').hidden = false; $('fGo').textContent = 'Set new password';
-      $('fCode').value = ''; $('fCode').focus();
-    };
-    $('fUser').addEventListener('input', () => { if (!$('fStep2').hidden) { $('fStep2').hidden = true; $('fResend').hidden = true; $('fGo').textContent = 'Email me a code'; } });
-    $('fResend').addEventListener('click', async () => { $('fErr').textContent = ''; try { await sendCode(); MCG.toast('New code sent'); } catch (x) { $('fErr').textContent = x.message; } });
-    $('forgotForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      $('fErr').textContent = '';
-      if (!$('fUser').value.trim()) { $('fErr').textContent = 'Please enter your username.'; return; }
-      const btn = $('fGo');
-      btn.disabled = true;
-      try {
-        if ($('fStep2').hidden) { await sendCode(); return; }
-        if ($('fPass').value.length < 4) throw new Error('The new password must be at least 4 characters.');
-        if ($('fPass').value !== $('fPass2').value) throw new Error('The two new passwords are not the same.');
-        await MCG.api('/api/password/reset', { method: 'POST', body: { username: $('fUser').value.trim(), code: $('fCode').value, password: $('fPass').value } });
-        $('username').value = $('fUser').value.trim(); $('password').value = '';
-        showForgot(false);
-        $('err').textContent = ''; MCG.toast('Password changed. Log in with your new password.');
-        $('password').focus();
-      } catch (x) { $('fErr').textContent = x.message; }
-      finally { btn.disabled = false; }
-    });
-    $('loginForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      $('err').textContent = '';
-      const username = $('username').value.trim(), password = $('password').value;
-      if (!username || !password) { $('err').textContent = 'Please enter your username and password.'; return; }
-      $('go').disabled = true; $('go').textContent = 'Logging in…';
-      try {
-        // Phone or tablet (an iPad can describe itself as a Mac, but it has a touch screen), or computer.
-        const ua = navigator.userAgent, device = /Mobi|Android|iPhone|iPad|iPod|Tablet|Silk|Kindle/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'mobile' : 'computer';
-        await MCG.api('/api/login', { method: 'POST', body: { username, password, device } });
-        location.replace('/dashboard');
-      } catch (x) {
-        $('err').textContent = x.message;
-        $('go').disabled = false; $('go').textContent = 'Log in';
-        $('password').value = ''; $('password').focus();
-      }
     });
   }
   </script>

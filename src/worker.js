@@ -98,6 +98,10 @@ const SCHEMA = [
   // Unexpected server errors, so the CEO can see what went wrong.
   `CREATE TABLE IF NOT EXISTS server_errors (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, method TEXT, path TEXT, user TEXT, message TEXT)`,
   // Forgotten passwords: a 6-digit code emailed to the login's saved email.
+  // Login codes: a login with saved details logs in with a 6-digit code emailed to its saved email.
+  `CREATE TABLE IF NOT EXISTS login_codes (
+     user_id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+     sent_at INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 1, first_sent INTEGER NOT NULL, fallback_until INTEGER NOT NULL DEFAULT 0)`,
   // Forgotten usernames asked for, to limit how often (per email and per network address).
   `CREATE TABLE IF NOT EXISTS username_requests (key TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS password_resets (
@@ -565,6 +569,7 @@ async function sendReminders(env) {
     env.DB.prepare('DELETE FROM outbox WHERE created_at < ?').bind(Date.now() - 30 * 86400000),
     env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(Date.now() - 86400000),
     env.DB.prepare('DELETE FROM password_resets WHERE expires_at < ?').bind(Date.now() - 86400000),
+    env.DB.prepare('DELETE FROM login_codes WHERE expires_at < ? AND fallback_until < ?').bind(Date.now() - 86400000, Date.now() - 86400000),
   ]);
   return deliverAlerts(env, 35);
 }
@@ -856,35 +861,110 @@ async function api(request, env, url, ctx = {}) {
   }
 
   // --- login / logout / me ---
+  // ---- Logging in ----
+  // A login whose details are saved: username, then a 6-digit code emailed to its saved email. No password.
+  // A fresh login (no details saved yet): username and the password an admin gave, then it adds its details
+  // (name, IISc email, mobile), checked with a code sent to that email.
+  // If the site cannot send email, the password works instead, so nobody is locked out.
+  const loginKeys = async (name) => {
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown', since = Date.now() - 15 * 60 * 1000;
+    const keys = ['u:' + name.toLowerCase(), 'ip:' + ip];
+    const [{ n: userFails }, { n: ipFails }] = await Promise.all(keys.map((k) =>
+      env.DB.prepare('SELECT COUNT(*) AS n FROM login_failures WHERE fail_key = ? AND at > ?').bind(k, since).first()));
+    if (userFails >= MAX_FAILS_PER_USER || ipFails >= MAX_FAILS_PER_IP) fail(429, 'Too many wrong attempts. Please wait 15 minutes and try again.');
+    return keys;
+  };
+  const noteFail = (keys) => env.DB.batch([
+    ...keys.map((k) => env.DB.prepare('INSERT INTO login_failures (fail_key, at) VALUES (?, ?)').bind(k, Date.now())),
+    env.DB.prepare('DELETE FROM login_failures WHERE at < ?').bind(Date.now() - 86400000),
+  ]);
+  const maskMail = (m) => m.replace(/^(.)(.*)(@.*)$/, (_, a, b2, c) => a + '*'.repeat(Math.min(Math.max(b2.length, 2), 6)) + c);
+  // A new login session. A login with saved details is ready at once (no details screen) and keeps at most
+  // one phone/tablet and one computer logged in: the older one on the same kind of device is logged out.
+  const newSession = async (user, device, readyNow, keys) => {
+    const token = hex(crypto.getRandomValues(new Uint8Array(32))), th = await sha256(token);
+    const stmts = [
+      env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, confirmed, device, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(th, user.id, Date.now() + SESSION_DAYS * 86400000, readyNow ? 1 : 0, device, Date.now()),
+      env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()),
+      env.DB.prepare('DELETE FROM login_failures WHERE fail_key = ?').bind(keys[0]),
+    ];
+    if (readyNow) stmts.push(
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 1 AND (device = ? OR device IS NULL)').bind(user.id, th, device),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 0 AND COALESCE(created_at, 0) < ?').bind(user.id, th, Date.now() - 15 * 60000),
+    );
+    await env.DB.batch(stmts);
+    return cookieHeader(token, SESSION_DAYS * 86400);
+  };
+  if (path === '/api/login/start' && method === 'POST') {
+    if (!ready) fail(503, 'Setup is not finished: add the INITIAL_PASSWORD secret in Cloudflare, then try again.');
+    const body = await readBody(request);
+    const name = typeof body.username === 'string' ? body.username.trim() : '';
+    if (!name) fail(400, 'Please enter your username.');
+    const keys = await loginKeys(name);
+    const user = await env.DB.prepare('SELECT id, username, name, email FROM users WHERE username = ?').bind(name).first();
+    if (!user) { await noteFail(keys); fail(401, 'There is no login with that username.'); }
+    if (!user.email) return json({ mode: 'password', first: true });
+    if (!emailReady(env)) return json({ mode: 'password', note: 'Email codes are not working right now, so please log in with your password.' });
+    const prev = await env.DB.prepare('SELECT * FROM login_codes WHERE user_id = ?').bind(user.id).first();
+    const now = Date.now(), fresh = !prev || now - prev.first_sent > HOUR;
+    // Asked again within 30 seconds: the code already sent still works.
+    if (prev && now - prev.sent_at < 30000 && now < prev.expires_at) return json({ mode: 'code', sent_to: maskMail(user.email), note: 'A code was just sent. Please check your email.' });
+    if (!fresh && prev.sends >= 5) fail(429, 'Too many codes asked for. Please try again in an hour.');
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+    const salt = b64e(crypto.getRandomValues(new Uint8Array(16)));
+    try {
+      await sendEmail(env, user.email, `Your IISc MCG login code: ${code}`,
+        `${user.name ? `Hi ${user.name.split(' ')[0]},\n\n` : ''}Your code is ${code}\n\nEnter it on the IISc Main Cricket Ground booking site to log in as ${user.username}.\n\nIf you did not try to log in, you can ignore this email.\n\n— IISc Main Cricket Ground booking site`);
+      await noteEmail(env, true);
+    } catch (e) {
+      // The code could not be emailed: allow the password for the next 15 minutes instead.
+      await noteEmail(env, false, e.message);
+      await env.DB.prepare(`INSERT INTO login_codes (user_id, code_hash, salt, expires_at, sent_at, first_sent, fallback_until) VALUES (?, '', '', 0, 0, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET fallback_until = excluded.fallback_until`).bind(user.id, now, now + 15 * 60000).run();
+      return json({ mode: 'password', note: 'We could not email your code, so please log in with your password this time.' });
+    }
+    await env.DB.prepare('INSERT OR REPLACE INTO login_codes (user_id, code_hash, salt, expires_at, tries, sent_at, sends, first_sent, fallback_until) VALUES (?, ?, ?, ?, 0, ?, ?, ?, 0)')
+      .bind(user.id, await sha256(code + salt), salt, now + 10 * 60000, now, fresh ? 1 : prev.sends + 1, fresh ? now : prev.first_sent).run();
+    return json({ mode: 'code', sent_to: maskMail(user.email) });
+  }
+  if (path === '/api/login/code' && method === 'POST') {
+    const body = await readBody(request);
+    const name = typeof body.username === 'string' ? body.username.trim() : '';
+    if (!name) fail(400, 'Please enter your username.');
+    const keys = await loginKeys(name);
+    const user = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(name).first();
+    const r = user && await env.DB.prepare('SELECT * FROM login_codes WHERE user_id = ?').bind(user.id).first();
+    if (!r || !r.code_hash) fail(400, 'Please ask for a code first.');
+    if (Date.now() > r.expires_at) fail(400, 'That code has expired. Tap "Send a new code".');
+    if (r.tries >= 5) fail(429, 'Too many wrong codes. Tap "Send a new code".');
+    const code = String(body.code ?? '').replace(/\s/g, '');
+    if (!/^\d{6}$/.test(code) || !sameString(await sha256(code + r.salt), r.code_hash)) {
+      await env.DB.prepare('UPDATE login_codes SET tries = tries + 1 WHERE user_id = ?').bind(user.id).run();
+      await noteFail(keys);
+      fail(400, `That code is not right. ${4 - r.tries > 0 ? `${4 - r.tries} ${4 - r.tries === 1 ? 'try' : 'tries'} left.` : 'Tap "Send a new code".'}`);
+    }
+    await env.DB.prepare('DELETE FROM login_codes WHERE user_id = ?').bind(user.id).run();
+    const cookie = await newSession(user, deviceOf(request, body.device), true, keys);
+    return json({ user: publicUser(user), confirmed: true }, 200, { 'set-cookie': cookie });
+  }
+  // Password: for a fresh login, or when the site could not email a code.
   if (path === '/api/login' && method === 'POST') {
     if (!ready) fail(503, 'Setup is not finished: add the INITIAL_PASSWORD secret in Cloudflare, then try again.');
     const body = await readBody(request);
     const name = typeof body.username === 'string' ? body.username.trim() : '';
     const pw = typeof body.password === 'string' ? body.password : '';
     if (!name || !pw) fail(400, 'Please enter your username and password.');
-    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-    const since = Date.now() - 15 * 60 * 1000;
-    const keys = ['u:' + name.toLowerCase(), 'ip:' + ip];
-    const [{ n: userFails }, { n: ipFails }] = await Promise.all(keys.map((k) =>
-      env.DB.prepare('SELECT COUNT(*) AS n FROM login_failures WHERE fail_key = ? AND at > ?').bind(k, since).first()));
-    if (userFails >= MAX_FAILS_PER_USER || ipFails >= MAX_FAILS_PER_IP) fail(429, 'Too many wrong attempts. Please wait 15 minutes and try again.');
+    const keys = await loginKeys(name);
     const user = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(name).first();
-    const check = await hashPassword(pw, user ? user.pass_salt : undefined);
-    if (!user || !sameString(check.hash, user.pass_hash)) {
-      await env.DB.batch([
-        ...keys.map((k) => env.DB.prepare('INSERT INTO login_failures (fail_key, at) VALUES (?, ?)').bind(k, Date.now())),
-        env.DB.prepare('DELETE FROM login_failures WHERE at < ?').bind(Date.now() - 86400000),
-      ]);
-      fail(401, 'Wrong username or password.');
+    if (user && user.email && emailReady(env)) {
+      const r = await env.DB.prepare('SELECT fallback_until FROM login_codes WHERE user_id = ?').bind(user.id).first();
+      if (!r || r.fallback_until < Date.now()) fail(400, 'This login uses a code sent to your email. Go back and tap Continue to get one.');
     }
-    const token = hex(crypto.getRandomValues(new Uint8Array(32)));
-    await env.DB.batch([
-      env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, confirmed, device, created_at) VALUES (?, ?, ?, 0, ?, ?)')
-        .bind(await sha256(token), user.id, Date.now() + SESSION_DAYS * 86400000, deviceOf(request, body.device), Date.now()),
-      env.DB.prepare('DELETE FROM login_failures WHERE fail_key = ?').bind(keys[0]),
-      env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()),
-    ]);
-    return json({ user: publicUser(user), confirmed: false }, 200, { 'set-cookie': cookieHeader(token, SESSION_DAYS * 86400) });
+    const check = await hashPassword(pw, user ? user.pass_salt : undefined);
+    if (!user || !sameString(check.hash, user.pass_hash)) { await noteFail(keys); fail(401, 'Wrong username or password.'); }
+    const cookie = await newSession(user, deviceOf(request, body.device), !!user.email, keys);
+    return json({ user: publicUser(user), confirmed: !!user.email }, 200, { 'set-cookie': cookie });
   }
   if (path === '/api/logout' && method === 'POST') {
     const token = getCookie(request, COOKIE);
@@ -1784,11 +1864,17 @@ async function api(request, env, url, ctx = {}) {
     if (method === 'PUT') {
       const body = await readBody(request);
       const stmts = [], notes = [];
+      let before = null;
       if (body.password !== undefined) {
+        // Reset login: a new password, and the saved details are cleared, so the next person logs in with
+        // the username and this password and adds their own details. Every device is logged out.
         const { salt, hash } = await hashPassword(password(body.password));
-        stmts.push(env.DB.prepare('UPDATE users SET pass_salt = ?, pass_hash = ? WHERE id = ?').bind(salt, hash, target.id));
+        before = await env.DB.prepare('SELECT name, email, phone FROM users WHERE id = ?').bind(target.id).first();
+        stmts.push(env.DB.prepare(`UPDATE users SET pass_salt = ?, pass_hash = ?, name = NULL, email = NULL, phone = NULL WHERE id = ?`).bind(salt, hash, target.id));
         stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id));
-        notes.push('password reset');
+        stmts.push(env.DB.prepare('DELETE FROM push_subs WHERE user_id = ?').bind(target.id));
+        stmts.push(env.DB.prepare('DELETE FROM login_codes WHERE user_id = ?').bind(target.id));
+        notes.push('login reset (new password, details cleared)');
       }
       if (target.role === 'captain' && body.team !== undefined) {
         const team = text(body.team, 60, 'the team name');
@@ -1798,9 +1884,12 @@ async function api(request, env, url, ctx = {}) {
       if (!stmts.length) fail(400, 'Nothing to change.');
       const hc = [];
       if (target.role === 'captain' && body.team !== undefined && text(body.team, 60, 'the team name') !== target.team) hc.push({ field: 'Team', from: target.team || '', to: text(body.team, 60, 'the team name') });
-      if (body.password !== undefined) hc.push({ field: 'Password', from: '', to: 'reset (logged out everywhere)' });
+      if (body.password !== undefined) {
+        for (const [label, v] of [['Name', before.name], ['Email', before.email], ['Mobile', before.phone]]) if (v) hc.push({ field: label, from: v, to: '(cleared)' });
+        hc.push({ field: 'Password', from: '', to: 'new password set (logged out everywhere)' });
+      }
       stmts.push(env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .bind(target.id, Date.now(), me.id, whoName(me), me.role, 'Changed by ' + (me.role === 'ceo' ? 'the main admin' : 'an admin'), JSON.stringify(hc)));
+        .bind(target.id, Date.now(), me.id, whoName(me), me.role, (body.password !== undefined ? 'Login reset by ' : 'Changed by ') + (me.role === 'ceo' ? 'the main admin' : 'an admin'), JSON.stringify(hc)));
       await env.DB.batch(stmts);
       await act(env, me, 'Changed login', `${who}: ${notes.join(', ')}`);
       return json({ ok: true });

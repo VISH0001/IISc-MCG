@@ -816,7 +816,7 @@
         ${c.ban_reason ? `<span class="sub ban-line">${esc(banLine({ reason: c.ban_reason, until: c.ban_until }))}</span>` : ''}</div>
         <div class="acts">
           <button class="btn small" data-act="hist" data-id="${c.id}" type="button">History</button>
-          <button class="btn small" data-act="pw" data-id="${c.id}" data-name="${esc(c.username)}" type="button">New password</button>
+          <button class="btn small" data-act="pw" data-id="${c.id}" data-name="${esc(c.username)}" type="button">Reset login</button>
           <button class="btn small" data-act="team" data-id="${c.id}" data-team="${esc(c.team)}" type="button">Rename team</button>
           ${c.ban_reason ? '' : `<button class="btn small" data-act="ban" data-id="${c.id}" data-name="${esc(c.team || c.username)}" type="button">Ban team</button>`}
           <button class="btn danger small" data-act="del" data-id="${c.id}" data-name="${esc(c.username)}" type="button">Delete</button>
@@ -869,9 +869,11 @@
       return;
     }
     if (act === 'pw') {
-      const pw = prompt(`New password for ${name} (at least 4 characters):`);
+      // For a new person taking over this login (or one who lost access to their email): the saved name,
+      // email and mobile are cleared, every device is logged out, and they log in once with this password.
+      const pw = prompt(`Reset login "${name}"?\n\nThis clears its saved name, email and mobile and logs it out everywhere. The next person logs in with the username and the password below, then adds their own details.\n\nNew password (at least 4 characters):`);
       if (pw === null) return;
-      return run(btn, async () => { await api(`/api/users/${id}`, { method: 'PUT', body: { password: pw } }); toast(`Password changed for ${name}`); });
+      return run(btn, async () => { await api(`/api/users/${id}`, { method: 'PUT', body: { password: pw } }); toast(`Login ${name} reset`); refresh(); });
     }
     if (act === 'team') {
       const team = prompt('New team name:', btn.dataset.team || '');
@@ -952,7 +954,7 @@
       const { users } = await api('/api/users');
       const list = users.filter((u) => u.role === 'admin');
       const items = list.map((a) => `<li class="item"><div class="main"><b>${esc(a.name || a.username)}</b><span class="sub" style="display:block">Username: ${esc(a.username)}</span><span class="sub" style="display:block">${contact(a)}</span></div>
-        <div class="acts"><button class="btn small" data-act="hist" data-id="${a.id}" type="button">History</button><button class="btn small" data-act="pw" data-id="${a.id}" data-name="${esc(a.username)}" type="button">New password</button>
+        <div class="acts"><button class="btn small" data-act="hist" data-id="${a.id}" type="button">History</button><button class="btn small" data-act="pw" data-id="${a.id}" data-name="${esc(a.username)}" type="button">Reset login</button>
         <button class="btn danger small" data-act="del" data-id="${a.id}" data-name="${esc(a.username)}" type="button">Delete</button></div><div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('');
       return `<h2>Admins</h2><p class="hint">Only you can see this. Admins can do everything except manage other admins.</p>
         <form class="card stack-gap" data-form="create" novalidate>
