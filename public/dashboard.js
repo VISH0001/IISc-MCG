@@ -154,7 +154,7 @@
       const [s, mine, meR] = await Promise.all([api('/api/schedule?days=62'), api(`/api/bookings?from=${addDays(n.date, -120)}&to=${addDays(n.date, 120)}`), api('/api/me')]);
       myBan = meR.ban;
       book.offset = s.server_ms - Date.now(); // difference between this phone's clock and the server's
-      book.openAt = s.booking.state === 'scheduled' ? s.booking.open_at : null;
+      book.openAt = s.booking.state === 'scheduled' ? s.booking.open_at : s.booking.ext_open_at || null;
       const b = s.booking, per = s.teams_per_slot || 2;
       const inCycle = (d) => (!b.cycle_start || d >= b.cycle_start) && (!b.until || d <= b.until);
       const used = mine.bookings.filter((x) => inCycle(x.date)).length;
@@ -162,14 +162,16 @@
       let notes = '';
       if (myBan) notes += `<p class="notice bad">Your team is ${esc(banLine(myBan).replace(/^B/, 'b'))}. You cannot book slots${myBan.until ? ' until the ban ends' : ''}. Please contact an admin.</p>`;
       notes += squadBanner(mine.bookings.filter((x) => x.date >= n.date), mine.min_squad, mine.server_ms);
-      if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))} Your team can book ${b.per_team} ${b.per_team === 1 ? 'slot' : 'slots'} in this cycle and has booked ${used}. Each player can play ${b.player_limit} ${b.player_limit === 1 ? 'match' : 'matches'} in the cycle.</p>`;
+      const later = (d) => !!(b.ext_from && d >= b.ext_from); // extra days of an extended cycle, not open yet
+      if (b.state === 'open') notes += `<p class="notice">${esc(bookingLine(b))}${b.ext_open_at ? ' <span id="countdown"></span>' : ''} Your team can book ${b.per_team} ${b.per_team === 1 ? 'slot' : 'slots'} in this cycle and has booked ${used}. Each player can play ${b.player_limit} ${b.player_limit === 1 ? 'match' : 'matches'} in the cycle.</p>`;
       else if (b.state === 'scheduled') notes += `<p class="notice wait">${esc(bookingLine(b))} <span id="countdown"></span></p>`;
       else notes += `<p class="notice wait">${esc(bookingLine(b))}</p>`;
       const live = b.state === 'open' || b.state === 'scheduled';
       const firstDay = live && b.cycle_start && b.cycle_start > s.today ? b.cycle_start : s.today;
       const lastDay = live ? (b.until || s.today) : addDays(s.today, 6);
       const days = s.days.filter((d) => d.date >= firstDay && d.date <= lastDay && d.slots.length);
-      const groups = days.map((d) => `<section class="daygroup"><h3>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h3><ul class="list">${
+      const groups = days.map((d) => `${later(d.date) && d.date === days.find((x) => later(x.date)).date
+        ? `<p class="notice wait">Booking for these days opens on ${esc(fmtMoment(b.ext_open_at))}.</p>` : ''}<section class="daygroup"><h3>${esc(fmtDay(d.date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h3><ul class="list">${
         d.slots.map((sl) => {
           const over = isOver(d.date, sl.start), n = sl.bookings.length;
           const myB = sl.bookings.some((x) => x.captain_id === me.id) && mine.bookings.find((x) => x.date === d.date && x.start === sl.start);
@@ -180,7 +182,7 @@
           else if (n >= per) { cls = 'booked'; right = `<span class="sub">Full</span>${link}`; }
           else {
             cls = n ? 'half' : '';
-            right = `${link}<button class="btn primary small" data-act="book" data-date="${esc(d.date)}" data-slot="${sl.slot_id}"${canBook && sl.slot_id && inCycle(d.date) ? '' : ' disabled'}>${n ? 'Book (play them)' : 'Book'}</button>`;
+            right = `${link}<button class="btn primary small" data-act="book" data-date="${esc(d.date)}" data-slot="${sl.slot_id}"${canBook && sl.slot_id && inCycle(d.date) && !later(d.date) ? '' : ' disabled'}>${n ? 'Book (play them)' : 'Book'}</button>`;
           }
           return `<li class="item ${cls}"><div class="main"><b>${esc(range(sl.start, sl.end))}</b><span class="sub">${esc(sl.label)}</span>
             <span class="match">${esc(over && !n ? 'Not booked' : matchText(sl.bookings))}</span></div><div class="acts">${right}</div></li>`;
@@ -715,6 +717,11 @@
       const cls = { open: '', scheduled: 'wait', closed: 'bad', ended: 'bad' }[s.state];
       const longDay = (d) => fmtDay(d, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
       const cycle = s.cycle_start && s.until ? `${longDay(s.cycle_start)} to ${longDay(s.until)}` : s.until ? `up to ${longDay(s.until)}` : 'not set';
+      // Extending: only while booking is open (or the cycle has just ended). The extra days start the day after the
+      // current end, or where a waiting extension already starts.
+      const canExtend = !!s.until && (s.state === 'open' || s.state === 'ended');
+      const extFrom = s.ext_from || (s.until ? addDays(s.until, 1) : n.date);
+      const extMin = extFrom > n.date ? extFrom : n.date;
       const cycleFields = (start, end) => `<div class="grid-form">
           <label class="f">Cycle starts (first match date)<input name="cycle_start" type="date" value="${esc(start)}" required></label>
           <label class="f">Cycle ends (last match date)<input name="until" type="date" min="${esc(n.date)}" value="${esc(end)}" required></label>
@@ -727,13 +734,24 @@
             : s.state === 'ended' ? 'This cycle has ended. Start or schedule a new cycle to open booking for the coming slots.'
             : 'Captains cannot book right now.'}</span>
           <span>Current cycle: <b>${esc(cycle)}</b></span>
+          ${s.ext_from ? `<span>Extra days <b>${esc(s.ext_from === s.until ? longDay(s.until) : `${longDay(s.ext_from)} to ${longDay(s.until)}`)}</b> open for booking on <b>${esc(fmtMoment(s.ext_open_at))}</b>.</span>` : ''}
           <span>Each team can book ${s.per_team} ${s.per_team === 1 ? 'slot' : 'slots'} in a cycle. Each player can play ${s.player_limit} ${s.player_limit === 1 ? 'match' : 'matches'} in a cycle. Cancellations close ${s.cancel_hours} h before each match. Squads are due before the start and can be changed until ${s.squad_hours} h after the match.</span>
         </div>
         <div class="win-actions">
           <button class="btn primary" type="button" data-act="show" data-target="start"${s.state === 'open' ? ' disabled' : ''}>Start booking now</button>
           <button class="btn danger" type="button" data-act="stop"${s.state === 'closed' ? ' disabled' : ''}>Stop booking</button>
           <button class="btn" type="button" data-act="show" data-target="schedule">Schedule booking</button>
+          ${canExtend ? `<button class="btn" type="button" data-act="show" data-target="extend">${s.ext_from ? 'Change the extension' : 'Extend the cycle'}</button>` : ''}
         </div>
+        ${canExtend ? `<form class="card stack-gap win-form" data-form="extend" hidden novalidate>
+          <h3 style="margin:0">${s.ext_from ? 'Change the extension' : 'Extend the cycle'}</h3>
+          <p class="hint" style="margin:0">Adds match dates after ${esc(longDay(addDays(extFrom, -1)))}. Booking for the days already in the cycle carries on as it is; captains can book the extra days from the time you pick. Slot and player limits count across the whole cycle, so a team or player who has used up the limit cannot book the extra days unless you raise it under Limits.</p>
+          <div class="grid-form">
+            <label class="f">New last match date<input name="until" type="date" min="${esc(extMin)}" value="${esc(s.ext_from ? s.until : addDays(extMin, 6))}" required></label>
+            <label class="f">Extra days open for booking at (India time)<input name="open_at" type="datetime-local" value="${esc(s.ext_from ? toLocalInput(s.ext_open_at) : `${addDays(n.date, 1)}T09:00`)}" required></label>
+          </div>
+          <button class="btn primary" type="submit">${s.ext_from ? 'Save the extension' : 'Extend the cycle'}</button>
+        </form>` : ''}
         <form class="card stack-gap win-form" data-form="start" hidden novalidate>
           <h3 style="margin:0">Start booking now</h3>
           <p class="hint" style="margin:0">Captains can book straight away, for match dates from the cycle start to the cycle end. Slot and player limits count within the cycle.</p>
@@ -749,7 +767,7 @@
         </form>
         ${s.until ? `<form class="card stack-gap" data-form="cycle" novalidate style="margin-bottom:16px">
           <h3 style="margin:0">Change the current cycle's dates</h3>
-          <p class="hint" style="margin:0">Moves the cycle's start or end without stopping booking. To finish the cycle early, set the end to an earlier date; once it has passed, start or schedule a new cycle.</p>
+          <p class="hint" style="margin:0">Moves the cycle's start or end without stopping booking. Days added here can be booked straight away; to open them later, use Extend the cycle. To finish the cycle early, set the end to an earlier date; once it has passed, start or schedule a new cycle.</p>
           <div class="grid-form">
             <label class="f">Cycle starts<input name="cycle_start" type="date" value="${esc(s.cycle_start || '')}"></label>
             <label class="f">Cycle ends<input name="until" type="date" value="${esc(s.until)}" required></label>
@@ -794,6 +812,11 @@
           if (!f.open_at) return toast('Please pick when booking opens.', true);
           if (win && win.state === 'open' && !confirm('Booking is open right now. Scheduling stops it straight away until the time you picked. Continue?')) return;
           return run(btn, () => put({ mode: 'later', open_at: f.open_at, cycle_start: f.cycle_start, until: f.until }, 'Booking scheduled'));
+        }
+        if (kind === 'extend') {
+          if (!f.until) return toast('Please pick the new last match date.', true);
+          if (!f.open_at) return toast('Please pick when booking opens for the extra days.', true);
+          return run(btn, () => put({ mode: 'extend', until: f.until, open_at: f.open_at }, win && win.ext_from ? 'Extension saved' : 'Cycle extended'));
         }
         if (kind === 'cycle') {
           if (f.until < nowIST().date && !confirm('This end date has already passed, so the cycle ends now and captains can no longer book. Continue?')) return;

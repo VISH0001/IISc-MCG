@@ -52,7 +52,7 @@ const VENUE = {
     $('endNote').textContent = b.until && b.until >= data.today ? '' : 'Later dates show here once the next booking cycle is set.';
     if (state.past) renderPast();
     // Logged-in users see the booking cycle in words; visitors only see the countdown while booking is about to open.
-    const waiting = b.state === 'scheduled', line = state.user ? bookingLine(b) : '';
+    const waiting = b.state === 'scheduled' || !!b.ext_open_at, line = state.user ? bookingLine(b) : '';
     $('status').innerHTML = esc(line) + (waiting ? `<span class="countdown${line ? '' : ' alone'}" id="countdown"></span>` : '');
     $('status').className = 'status ' + b.state;
     $('status').hidden = !line && !waiting;
@@ -98,12 +98,16 @@ const VENUE = {
   function startCountdown() {
     clearInterval(timer); timer = null;
     const b = state.data.booking;
-    if (b.state !== 'scheduled' || !b.open_at) return;
+    // the whole cycle opening later, or only the extra days of an extended cycle
+    const at = b.state === 'scheduled' ? b.open_at : b.ext_open_at;
+    if (!at) return;
+    const what = b.state === 'scheduled' ? (state.user ? 'Opens' : 'Booking opens')
+      : `Booking from ${fmtDay(b.ext_from, { weekday: 'short', day: 'numeric', month: 'short' })} opens`;
     const offset = state.data.server_ms - state.loadedAt; // this phone's clock against the server's
     const tick = () => {
-      const left = b.open_at - (Date.now() + offset), el = $('countdown');
+      const left = at - (Date.now() + offset), el = $('countdown');
       if (left <= 0) { clearInterval(timer); timer = null; if (el) el.textContent = 'Opening now…'; return setTimeout(load, 800); }
-      if (el) el.textContent = `${state.user ? 'Opens' : 'Booking opens'} in ${MCG.leftText(left)}`;
+      if (el) el.textContent = `${what} in ${MCG.leftText(left)}`;
     };
     tick(); timer = setInterval(tick, 1000);
   }

@@ -45,6 +45,10 @@ Live site: https://mcg.iisc.workers.dev/
 
 - Admins open booking for a **cycle**: a first and last match date. Booking can start now or at a set time.
   The end date can be changed later. When a cycle has ended, admins start or schedule the next one.
+- **Extend the cycle**: admins can add match dates after the current end and pick when captains can book those
+  extra days. Booking for the days already in the cycle carries on meanwhile. Slot and player limits count across
+  the whole cycle (extra days included). Moving the end date back before the extra days removes the extension;
+  starting or scheduling a new cycle clears it too. No "place free" alerts go out for extra days that are not open yet.
 - Each slot is a match between **two teams**. The schedule shows "Open", "Team A vs Open" or "Team A vs Team B".
 - Each team can book a set number of slots per cycle. Cancelled bookings no longer count.
 - When many captains press Book at the same moment, the database handles the requests strictly one at a time

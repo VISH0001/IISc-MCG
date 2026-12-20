@@ -84,6 +84,12 @@ const MCG = (() => {
     if (!b) return '';
     const d = (x) => fmtDay(x, { weekday: 'short', day: 'numeric', month: 'short' });
     const cycle = b.cycle_start && b.until ? ` for ${d(b.cycle_start)} to ${d(b.until)}` : b.until ? ` for dates up to ${d(b.until)}` : '';
+    if (b.state === 'open' && b.ext_from) {
+      // The cycle was extended and the extra days open later.
+      const last = addDays(b.ext_from, -1), extra = b.ext_from === b.until ? d(b.until) : `${d(b.ext_from)} to ${d(b.until)}`;
+      const now = b.cycle_start && b.cycle_start <= last ? ` for ${d(b.cycle_start)} to ${d(last)}` : ` for dates up to ${d(last)}`;
+      return `Booking is open${now}. Booking for ${extra} opens on ${fmtMoment(b.ext_open_at)}.`;
+    }
     if (b.state === 'open') return `Booking is open${cycle}.`;
     if (b.state === 'scheduled') return `Booking opens on ${fmtMoment(b.open_at)}${cycle}.`;
     if (b.state === 'ended') return 'The booking period has ended.';

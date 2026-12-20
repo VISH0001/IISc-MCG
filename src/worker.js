@@ -595,7 +595,7 @@ async function bookingAlerts(env, me, kind, b) {
     : { title: `${b.team} cancelled your match`, body: `Your match on ${when} is waiting for an opponent again.`, url });
   // A place opened up: tell captains who can still book in this cycle (not banned, under their limit, not already
   // in this slot) and who have booked a slot in the last 4 weeks. Sent straight away.
-  if (s.state !== 'open' || !inCycle(b.date, s) || matchStart(b.date, b.start_time) <= Date.now()) return;
+  if (s.state !== 'open' || !inCycle(b.date, s) || extWaiting(b.date, s) || matchStart(b.date, b.start_time) <= Date.now()) return;
   const r = cycleRange(s), today = istNow().date;
   const alert = other
     ? { title: `Place free: play ${other.team}`, body: `A place opened on ${when} against ${other.team}. Book it on the site before someone else does.`, url: '/dashboard#book' }
@@ -706,14 +706,21 @@ async function getSettings(env) {
   const now = istNow();
   let state = 'closed';
   if (openAt) state = now.ms < openAt ? 'scheduled' : (until && until < now.date ? 'ended' : 'open');
+  // An extension of the cycle whose extra days open later: dates from ext_from can be booked only from ext_open_at.
+  const extAt = s.ext_open_at ? Number(s.ext_open_at) : null;
+  const extPending = !!(extAt && s.ext_from && until && s.ext_from <= until && now.ms < extAt);
   return {
     state, open_at: openAt, cycle_start: s.cycle_start || null, until, per_team: perTeam,
+    ext_from: extPending ? s.ext_from : null, ext_open_at: extPending ? extAt : null,
     player_limit: playerLimitSet || perTeam, player_limit_set: playerLimitSet,
     cancel_hours: num(s.cancel_hours, 24), squad_hours: num(s.squad_hours, 48),
   };
 }
 const cycleRange = (s) => ({ from: s.cycle_start || '0000-01-01', to: s.until || '9999-12-31' });
 const inCycle = (date, s) => { const r = cycleRange(s); return date >= r.from && date <= r.to; };
+// A date in an extension of the cycle that has not opened for booking yet.
+const extWaiting = (date, s) => !!(s.ext_from && date >= s.ext_from);
+const momentText = (ms) => { const x = new Date(ms + IST_OFFSET_MS).toISOString(); return when(x.slice(0, 10), x.slice(11, 16)); };
 
 // When a match starts and ends, as moments in time.
 const matchStart = (date, start) => Date.parse(`${date}T${start}:00Z`) - IST_OFFSET_MS;
@@ -1156,10 +1163,26 @@ async function api(request, env, url, ctx = {}) {
         openAt = Date.parse(body.open_at + ':00Z') - IST_OFFSET_MS;
         if (!(openAt > Date.now())) fail(400, 'The opening time must be in the future.');
       }
-      stmts.push(put('open_at', String(openAt)), put('cycle_start', body.cycle_start), put('until', body.until));
+      stmts.push(put('open_at', String(openAt)), put('cycle_start', body.cycle_start), put('until', body.until), put('ext_from', ''), put('ext_open_at', ''));
       action = body.mode === 'now' ? 'Started booking now' : 'Scheduled booking';
       notes.push(`cycle ${nice(body.cycle_start)} to ${nice(body.until)}`);
       if (body.mode === 'later') notes.push(`opens ${new Date(openAt + IST_OFFSET_MS).toISOString().slice(0, 16).replace('T', ' ')}`);
+    } else if (body.mode === 'extend') {
+      // Add match dates after the cycle's end. The days already in the cycle stay as they are; captains can book the
+      // extra days from open_at. Limits keep counting across the whole cycle.
+      if (!cur.until) fail(400, 'There is no booking cycle to extend. Start or schedule booking first.');
+      if (cur.state === 'scheduled') fail(400, 'Booking has not opened yet. Change the cycle end date instead: the extra days open together with the rest.');
+      if (cur.state === 'closed') fail(400, 'Booking is stopped. Start or schedule booking first.');
+      const from = cur.ext_from || addDays(cur.until, 1); // a pending extension keeps its first extra day
+      if (!isDate(body.until)) fail(400, 'Please pick the new last match date.');
+      if (body.until < from) fail(400, `The new last match date must be on or after ${nice(from)}.`);
+      if (body.until < now.date) fail(400, 'The new last match date cannot be in the past.');
+      if (typeof body.open_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.open_at)) fail(400, 'Please pick when booking opens for the extra days.');
+      const extAt = Date.parse(body.open_at + ':00Z') - IST_OFFSET_MS;
+      if (!(extAt > Date.now())) fail(400, 'The opening time must be in the future.');
+      stmts.push(put('until', body.until), put('ext_from', from), put('ext_open_at', String(extAt)));
+      action = cur.ext_from ? 'Changed the cycle extension' : 'Extended the cycle';
+      notes.push(`extra days ${nice(from)} to ${nice(body.until)}`, `open ${momentText(extAt)}`);
     } else if (body.mode === 'closed') {
       stmts.push(put('open_at', ''));
       action = 'Stopped booking';
@@ -1169,6 +1192,8 @@ async function api(request, env, url, ctx = {}) {
       if (cs && ce && ce < cs) fail(400, 'The cycle must end on or after the day it starts.');
       if (body.cycle_start !== undefined && cs !== cur.cycle_start) { stmts.push(put('cycle_start', cs || '')); notes.push(`cycle start ${cs ? nice(cs) : 'none'}`); }
       if (body.until !== undefined && ce !== cur.until) { stmts.push(put('until', ce || '')); notes.push(`cycle end ${ce ? nice(ce) : 'none'}`); }
+      // Moving the end before a waiting extension's first day removes the extension.
+      if (cur.ext_from && body.until !== undefined && (!ce || ce < cur.ext_from)) { stmts.push(put('ext_from', ''), put('ext_open_at', '')); notes.push('extension removed'); }
     } else fail(400, 'Please choose what to do with booking.');
     for (const [key, label] of [['cancel_hours', 'cancellation cut-off'], ['squad_hours', 'squad changes after the match']]) {
       if (body[key] === undefined) continue;
@@ -1335,6 +1360,7 @@ async function api(request, env, url, ctx = {}) {
       if (s.state === 'scheduled') fail(403, 'Booking has not opened yet.');
       if (s.state !== 'open') fail(403, 'Booking is closed right now.');
       if (!inCycle(body.date, s)) fail(403, 'This date is outside the current booking cycle.');
+      if (extWaiting(body.date, s)) fail(403, `Booking for ${nice(s.ext_from)} onwards opens on ${momentText(s.ext_open_at)}.`);
       team = me.team || me.username; captainId = me.id; perTeam = s.per_team; range = cycleRange(s);
     }
     // One statement does every check and the insert together. The database runs statements one at a time,
