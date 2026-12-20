@@ -56,6 +56,7 @@ const VENUE = {
     $('status').innerHTML = esc(line) + (waiting ? `<span class="countdown${line ? '' : ' alone'}" id="countdown"></span>` : '');
     $('status').className = 'status ' + b.state;
     $('status').hidden = !line && !waiting;
+    $('legend').hidden = !state.user; // the colour key is only for logged-in users
     startCountdown();
     jump();
   }
