@@ -428,10 +428,11 @@ async function siteOrigin(env) {
 // ---------- alerts: a phone notification and an email for each one ----------
 // queueAlert stores the alert; deliverAlerts sends what is waiting. Each run has a budget, because a Worker
 // may only make a limited number of outside requests at a time. Anything left goes out with the next run.
+// a.noEmail: a phone notification only (no email).
 async function queueAlert(env, userId, a) {
   if (!userId) return;
-  await env.DB.prepare('INSERT INTO outbox (user_id, title, body, url, tag, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(userId, a.title.slice(0, 140), a.body.slice(0, 1500), a.url || '/', a.tag || '', Date.now()).run();
+  await env.DB.prepare('INSERT INTO outbox (user_id, title, body, url, tag, created_at, email_done) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(userId, a.title.slice(0, 140), a.body.slice(0, 1500), a.url || '/', a.tag || '', Date.now(), a.noEmail ? 1 : 0).run();
 }
 const idList = (ids) => ids.map(() => '?').join(',');
 async function deliverAlerts(env, budget = 30) {
@@ -592,9 +593,9 @@ async function bookingAlerts(env, me, kind, b) {
     if (b.captain_id) {
       await queueAlert(env, b.captain_id, staff && b.captain_id !== me.id
         ? { title: `An admin booked a match for ${b.team}`, body: `${matchName(b.team, other && other.team)}, ${when}. Add your squad (at least ${MIN_SQUAD} players) before the match starts.`, url: url + '&squad=1' }
-        : { title: `Booked: ${matchName(b.team, other && other.team)}`, body: `${when}. Add your squad (at least ${MIN_SQUAD} players) before the match starts.`, url: url + '&squad=1' });
+        : { title: `Booked: ${matchName(b.team, other && other.team)}`, body: `${when}. Add your squad (at least ${MIN_SQUAD} players) before the match starts.`, url: url + '&squad=1', noEmail: true });
     }
-    if (other && other.captain_id) await queueAlert(env, other.captain_id, { title: `${b.team} will play you`, body: `Your match on ${when} is now ${matchName(other.team, b.team)}.`, url });
+    if (other && other.captain_id) await queueAlert(env, other.captain_id, { title: `${b.team} will play you`, body: `Your match on ${when} is now ${matchName(other.team, b.team)}.`, url, noEmail: true });
     return;
   }
   // cancelled or removed
