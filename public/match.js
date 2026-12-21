@@ -18,7 +18,7 @@
 
   function teamCard(t, i) {
     if (!t) {
-      return `<section class="card team-card open-seat"><p class="kicker-dark">Team ${i + 1}</p><h2>Open</h2>
+      return `<section class="card team-card open-seat"><h2>Open</h2>
         <p class="hint">Waiting for an opponent. Team captains can <a href="/dashboard#book">book this slot</a>.</p></section>`;
     }
     const n = t.players.length, ok = n >= data.min_squad;
@@ -41,7 +41,7 @@
         <div class="card picker-host" data-picker="${t.booking_id}" hidden></div>`;
     }
     return `<section class="card team-card${t.mine ? ' mine' : ''}">
-      <p class="kicker-dark">Team ${i + 1}${t.mine ? ' · Your team' : ''}</p>
+      ${t.mine ? '<p class="kicker-dark">Your team</p>' : ''}
       <h2>${esc(t.team)}</h2>
       ${t.captain_name || t.captain ? `<p class="hint" style="margin:2px 0 0">Captain: ${esc(t.captain_name || t.captain)}${t.phone ? ` · <a href="tel:${esc(t.phone)}">${esc(t.phone)}</a>` : ''}</p>` : ''}
       <p class="squad-state ${ok ? 'ok' : 'due'}">${n ? `${n} players${ok ? '' : ` (needs at least ${data.min_squad})`}` : 'No squad yet'}</p>
