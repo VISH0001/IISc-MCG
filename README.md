@@ -50,6 +50,9 @@ Live site: https://mcg.iisc.workers.dev/
   extra days. Booking for the days already in the cycle carries on meanwhile. Slot and player limits count across
   the whole cycle (extra days included). Moving the end date back before the extra days removes the extension;
   starting or scheduling a new cycle clears it too. No "place free" alerts go out for extra days that are not open yet.
+- **Reminders before a match**: morning matches (starting before 12 noon) 24, 12 and 8 hours before; afternoon and
+  evening matches 24, 10 and 3 hours before. The first two say whether the squad is ready. The last goes only if a
+  squad is missing, to both captains (both are banned if either squad is missing), with the other captain's contact.
 - **Edit a slot on every day at once**: when editing a weekly slot, admins can tick the other days that have a slot at
   the same time (or tap Every day) and the new time and name go to all of them together. If any chosen day would
   overlap another slot, nothing is changed. Past dates keep their old times.

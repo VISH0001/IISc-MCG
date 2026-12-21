@@ -528,24 +528,31 @@ async function sendReminders(env) {
     const oppLine = oppMissing ? ` ${opp.team} has not added their squad yet: please ask ${oppWho} to add it.` : '';
     const squadLine = (squadOk ? `Your squad is ready (${b.squad} players).` : `Your squad is still missing: add at least ${MIN_SQUAD} players before the match starts.`) + oppLine;
     const mark = (...stages) => stages.forEach((st) => stamps.push(env.DB.prepare('INSERT OR IGNORE INTO push_sent (booking_id, stage, at) VALUES (?, ?, ?)').bind(b.id, st, Date.now())));
+    // Reminders before the match. Morning matches (starting before 12 noon): 24, 12 and 8 hours before.
+    // Afternoon and evening matches: 24, 10 and 3 hours before. The last one goes only if a squad is missing, to
+    // both captains: if either squad is missing, both captains are banned (rule 13).
+    const morning = b.start_time < '12:00', second = morning ? 12 : 10, last = morning ? 8 : 3;
     // Booked after a reminder's time? That reminder is skipped (the booking alert already went out).
     const after = (h) => b.created_at > start - h * HOUR;
-    let told = false; // a reminder that already mentions the other team's missing squad went out in this run
-    if (left > 0 && left <= 3 * HOUR && !squadOk && !sent.has('3h')) {
-      await queueAlert(env, b.captain_id, { title: `Squad missing: ${name}`, body: `Your match starts at ${t12(b.start_time)} today (${matchWhen(b)}). Add at least ${MIN_SQUAD} players now.`, url: matchUrl(b) + '&squad=1', tag: `m${b.id}` });
-      mark('3h', '12h', '24h');
-    } else if (left > 0 && left <= 12 * HOUR && !sent.has('12h') && !sent.has('3h')) {
+    const sentSecond = sent.has('second') || sent.has('12h'), sentLast = sent.has('last') || sent.has('3h') || sent.has('opp3h');
+    if (left > 0 && left <= last * HOUR && !sentLast) {
+      if (!squadOk) {
+        await queueAlert(env, b.captain_id, { title: `Add your squad now: ${name}`,
+          body: `Your match starts at ${t12(b.start_time)} ${b.date === now.date ? 'today' : 'tomorrow'} (${matchWhen(b)}), and your squad is still missing. Add at least ${MIN_SQUAD} players before the match starts, or both captains will be banned.${oppMissing ? ` ${opp.team} has not added their squad either: please ask ${oppWho} to add it.` : ''}`,
+          url: matchUrl(b) + '&squad=1', tag: `m${b.id}` });
+      } else if (oppMissing) {
+        await queueAlert(env, b.captain_id, { title: `${opp.team} has no squad yet: ${name}`,
+          body: `Your match against ${opp.team} starts at ${t12(b.start_time)} ${b.date === now.date ? 'today' : 'tomorrow'} (${matchWhen(b)}), and they have not added their squad. If either squad is missing when the match starts, both captains will be banned. Please ask ${oppWho} to add it.`,
+          url: matchUrl(b), tag: `o${b.id}` });
+      }
+      mark('last', 'second', '24h');
+    } else if (left > 0 && left <= second * HOUR && !sentSecond && !sentLast) {
       const hrs = Math.max(1, Math.round(left / HOUR));
-      if (!after(12)) { await queueAlert(env, b.captain_id, { title: `Match in ${hrs} hour${hrs === 1 ? '' : 's'}: ${name}`, body: `${matchWhen(b)} at the IISc Main Cricket Ground. ${squadLine}`, url: matchUrl(b) + (squadOk ? '' : '&squad=1'), tag: `m${b.id}` }); told = true; }
-      mark('12h', '24h');
-    } else if (left > 12 * HOUR && left <= 24 * HOUR && !sent.has('24h')) {
+      if (!after(second)) await queueAlert(env, b.captain_id, { title: `Match in ${hrs} hour${hrs === 1 ? '' : 's'}: ${name}`, body: `${matchWhen(b)} at the IISc Main Cricket Ground. ${squadLine}`, url: matchUrl(b) + (squadOk ? '' : '&squad=1'), tag: `m${b.id}` });
+      mark('second', '24h');
+    } else if (left > second * HOUR && left <= 24 * HOUR && !sent.has('24h')) {
       if (!after(24)) await queueAlert(env, b.captain_id, { title: `Match tomorrow: ${name}`, body: `${matchWhen(b)} at the IISc Main Cricket Ground. ${squadLine}`, url: matchUrl(b) + (squadOk ? '' : '&squad=1'), tag: `m${b.id}` });
       mark('24h');
-    }
-    // 3 hours before: the other team's squad is still missing.
-    if (left > 0 && left <= 3 * HOUR && oppMissing && !sent.has('opp3h')) {
-      if (!told) await queueAlert(env, b.captain_id, { title: `${opp.team} has no squad yet`, body: `Your match against ${opp.team} starts at ${t12(b.start_time)} today (${matchWhen(b)}), and they have not added their squad. Please ask ${oppWho} to add it before the match starts.`, url: matchUrl(b), tag: `o${b.id}` });
-      mark('opp3h');
     }
     const lock = squadDeadline(raw, s), toLock = lock - Date.now();
     if (s.squad_hours > 0 && toLock > 0 && toLock <= 12 * HOUR && Date.now() > matchEnd(b.date, b.start_time, b.end_time) && !sent.has('lock')) {
