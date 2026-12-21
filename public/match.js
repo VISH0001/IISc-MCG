@@ -23,7 +23,7 @@
     }
     const n = t.players.length, ok = n >= data.min_squad;
     const list = n ? `<ol class="squad">${t.players.map((p) => `<li>${esc(p.name)} <span class="sub">${esc(p.department)}</span></li>`).join('')}</ol>`
-      : `<p class="empty-note">Squad not added yet.${now() < t.squad_due ? ' Due before the match starts.' : ''}</p>`;
+      : `<p class="empty-note">Squad not added yet.</p>`;
     let tools = '';
     if (t.booking_id) {
       const captain = data.viewer === 'captain', staff = data.viewer === 'admin' || data.viewer === 'ceo';
