@@ -620,7 +620,11 @@ async function bookingAlerts(env, me, kind, b) {
 }
 
 // ---------- database setup ----------
-let schemaReady = null;
+// Set once the setup below has finished in this copy of the server. Each request runs the setup itself until then
+// (every step is safe to run twice): a request never waits on work started by another request, because Cloudflare
+// cannot finish that work if the other request is cut off (page closed, signal lost), and every request after it
+// would then fail.
+let schemaDone = false;
 // Older databases allowed one team per slot. Move them to the two-team layout, keeping every booking.
 async function upgradeBookings(env) {
   const { results } = await env.DB.prepare('PRAGMA table_info(bookings)').all();
@@ -694,15 +698,17 @@ async function removeHandMadeCaptains(env) {
 }
 async function ensureDatabase(env) {
   if (!env.DB) fail(500, 'The database is not connected yet. Check the Cloudflare build log.');
-  if (!schemaReady) {
-    schemaReady = env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)))
-      .then(() => upgradeBookings(env)).then(() => addMissingColumns(env)).then(() => backfillHistory(env)).then(() => renameMainAdmin(env))
-      .then(() => removeHandMadeCaptains(env))
-      .then(() => env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS users_one_per_email ON users (lower(email), role) WHERE email IS NOT NULL AND email != ''`).run()
-        .catch((e) => console.error('email index not created (two logins of one role share an email?)', e)))
-      .catch((e) => { schemaReady = null; throw e; });
+  if (!schemaDone) {
+    await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+    await upgradeBookings(env);
+    await addMissingColumns(env);
+    await backfillHistory(env);
+    await renameMainAdmin(env);
+    await removeHandMadeCaptains(env);
+    await env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS users_one_per_email ON users (lower(email), role) WHERE email IS NOT NULL AND email != ''`).run()
+      .catch((e) => console.error('email index not created (two logins of one role share an email?)', e));
+    schemaDone = true;
   }
-  await schemaReady;
   // First run: create the main admin login from the INITIAL_PASSWORD secret.
   const { n } = await env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'ceo'`).first();
   if (n === 0) {
