@@ -56,8 +56,7 @@
     $('time').textContent = range(data.start, data.end) + (data.label ? ` · ${data.label}` : '');
     const started = now() >= data.start_ms;
     panel.innerHTML = `<p class="status ${started ? '' : 'open'}">${started ? 'This match has started.' : `Starts in ${esc(inTime(data.start_ms))}.`}</p>
-      <div class="teams">${teamCard(data.teams[0], 0)}<div class="vs" aria-hidden="true">vs</div>${teamCard(data.teams[1], 1)}</div>
-      <p class="hint" style="margin-top:20px">Rules: each squad needs at least ${data.min_squad} registered players before the match starts, and can be changed until ${data.squad_hours} hours after the match. Each player can play ${data.player_limit} ${data.player_limit === 1 ? 'match' : 'matches'} per booking cycle. Captains can cancel up to ${data.cancel_hours} hours before the match.</p>`;
+      <div class="teams">${teamCard(data.teams[0], 0)}<div class="vs" aria-hidden="true">vs</div>${teamCard(data.teams[1], 1)}</div>`;
   }
 
   // Admins: every save of a squad, with how long before or after the match it happened.
