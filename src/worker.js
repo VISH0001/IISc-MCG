@@ -1669,7 +1669,8 @@ async function api(request, env, url, ctx = {}) {
     const limitApplies = booking ? inCycle(booking.date, s) : true;
     const players = results.map((p) => {
       const out = { id: p.id, name: p.name, department: p.department, designation: p.designation || '', email: p.email, phone: p.phone, played: counts[p.id] || 0, ban: bans[p.id] || null };
-      if (p.designation === 'ra') Object.assign(out, { member_until: p.member_until || null, member_doc: !!p.member_doc, member_ok: memberOk(p, booking ? booking.date : now.date) });
+      // Membership dates are for admins; captains only learn whether it needs updating.
+      if (p.designation === 'ra') Object.assign(out, { member_ok: memberOk(p, booking ? booking.date : now.date), ...(staff ? { member_until: p.member_until || null, member_doc: !!p.member_doc } : {}) });
       if (staff) Object.assign(out, { id_type: p.id_type, id_number: p.id_number, added_by: p.added_by, added_role: p.added_role, created_at: p.created_at, edits: p.edits });
       if (booking) {
         let why = '';
