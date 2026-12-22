@@ -89,7 +89,7 @@
       mode = m;
       $('codeStep').hidden = m !== 'code'; $('passStep').hidden = m !== 'password';
       $('go').textContent = m === 'start' ? 'Continue' : m === 'code' ? 'Continue' : 'Log in';
-      if (m === 'code') { $('codeNote').textContent = `${r.note ? r.note + ' ' : ''}We emailed a 6-digit code to ${r.sent_to}.`; $('code').value = ''; $('code').focus(); }
+      if (m === 'code') { $('codeNote').textContent = `${r.note ? r.note + ' ' : ''}We emailed a 6-digit code to ${r.sent_to}.`; $('code').value = ''; $('code').focus(); MCG.cooldown($('resend'), r.wait); }
       if (m === 'password') { $('passNote').textContent = r.note || ''; $('password').value = ''; $('password').focus(); }
     };
     const show = (step) => {

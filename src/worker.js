@@ -255,8 +255,22 @@ function getCookie(request, name) {
   }
   return null;
 }
+// Lax: the login is still sent when someone opens the site from a link in an email or another app (Strict leaves it
+// out then), while other websites still cannot act as the user.
 const cookieHeader = (value, maxAge) =>
-  `${COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+  `${COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+// Where one login may be open at the same time. On a phone or tablet, Safari, a Home Screen app and the browser
+// inside Gmail or WhatsApp each keep their own login (iPhones never share it), so up to 3 places there; 1 computer.
+// Logging in from one place more logs out the place used least recently.
+const PHONE_PLACES = 3;
+// Codes by email (login codes and player codes): at most one every 2 minutes to the same address.
+const CODE_WAIT = 120000;
+const waitText = (s) => s >= 60 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}` : `${s} seconds`;
+const trimSessions = (env, userId, keepHash, device) => device === 'mobile'
+  ? env.DB.prepare(`DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 1 AND (device IS NULL OR (device = 'mobile'
+      AND token_hash NOT IN (SELECT token_hash FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 1 AND device = 'mobile'
+        ORDER BY expires_at DESC, COALESCE(created_at, 0) DESC LIMIT ?)))`).bind(userId, keepHash, userId, keepHash, PHONE_PLACES - 1)
+  : env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 1 AND (device = ? OR device IS NULL)').bind(userId, keepHash, device);
 
 async function currentUser(env, request) {
   const token = getCookie(request, COOKIE);
@@ -930,8 +944,13 @@ const codeDetails = (f) => JSON.stringify([f.email, f.name.trim().toLowerCase(),
 async function sendPlayerCode(env, me, f, playerId) {
   const at = Date.now(), prev = await env.DB.prepare('SELECT * FROM player_codes WHERE email = ?').bind(f.email).first();
   const dh = await sha256(codeDetails(f));
-  // Asked again within 30 seconds for the same details: the code already sent still works.
-  if (prev && prev.details_hash === dh && at - prev.sent_at < 30000 && at < prev.expires_at) return { sent_to: f.email, again: true };
+  // A new code only 2 minutes after the last one to this email, so nobody's inbox can be flooded. Asked again
+  // sooner for the same details, the code already sent still works.
+  if (prev && at - prev.sent_at < CODE_WAIT) {
+    const wait = Math.ceil((CODE_WAIT - (at - prev.sent_at)) / 1000);
+    if (prev.details_hash === dh && at < prev.expires_at && prev.tries < 5) return { sent_to: f.email, again: true, wait };
+    fail(429, `A code was sent to ${f.email} less than 2 minutes ago. You can send a new one in ${waitText(wait)}.`, { wait });
+  }
   if (!emailReady(env)) fail(503, 'The site cannot send emails right now, so players cannot confirm their registration. Please try again later.');
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
   const salt = b64e(crypto.getRandomValues(new Uint8Array(16)));
@@ -948,7 +967,7 @@ async function sendPlayerCode(env, me, f, playerId) {
   } catch (e) { await noteEmail(env, false, e.message); fail(502, `We could not email the code to ${f.email}. Please check the email address, or try again in a few minutes.`); }
   await env.DB.prepare('INSERT OR REPLACE INTO player_codes (email, code_hash, salt, details_hash, player_id, expires_at, tries, sent_at, sent_by) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)')
     .bind(f.email, await sha256(code + salt), salt, dh, playerId || 0, at + 5 * 60000, at, me.id).run();
-  return { sent_to: f.email };
+  return { sent_to: f.email, wait: CODE_WAIT / 1000 };
 }
 // Checks the code the player shared. The details must be the ones the email listed.
 async function checkPlayerCode(env, f, code, playerId) {
@@ -1133,7 +1152,7 @@ async function api(request, env, url, ctx = {}) {
     env.DB.prepare('DELETE FROM login_failures WHERE at < ?').bind(Date.now() - 86400000),
   ]);
   // A new login session. A login with its name and mobile saved is ready at once; one without (an admin's first
-  // login) asks for them first. Each login keeps at most one phone/tablet and one computer logged in.
+  // login) asks for them first. Each login stays open in at most 3 places on phones/tablets and 1 computer.
   const newSession = async (user, device, keys) => {
     const readyNow = !!(user.name && user.phone);
     const token = hex(crypto.getRandomValues(new Uint8Array(32))), th = await sha256(token);
@@ -1144,7 +1163,7 @@ async function api(request, env, url, ctx = {}) {
       env.DB.prepare('DELETE FROM login_failures WHERE fail_key = ?').bind(keys[0]),
     ];
     if (readyNow) stmts.push(
-      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 1 AND (device = ? OR device IS NULL)').bind(user.id, th, device),
+      trimSessions(env, user.id, th, device),
       env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 0 AND COALESCE(created_at, 0) < ?').bind(user.id, th, Date.now() - 15 * 60000),
     );
     await env.DB.batch(stmts);
@@ -1197,8 +1216,11 @@ async function api(request, env, url, ctx = {}) {
     }
     const prev = await env.DB.prepare('SELECT * FROM email_logins WHERE email = ?').bind(mail).first();
     const at = Date.now(), fresh = !prev || at - prev.first_sent > HOUR;
-    // Asked again within 30 seconds: the code already sent still works.
-    if (prev && at - prev.sent_at < 30000 && at < prev.expires_at) return json({ mode: 'code', sent_to: mail, note: 'A code was just sent. Please check your email.' });
+    // A new code only 2 minutes after the last one (the code already sent still works meanwhile).
+    if (prev && at - prev.sent_at < CODE_WAIT) {
+      const wait = Math.ceil((CODE_WAIT - (at - prev.sent_at)) / 1000);
+      return json({ mode: 'code', sent_to: mail, wait, note: `A code was sent less than 2 minutes ago. You can ask for a new one in ${waitText(wait)}.` });
+    }
     if (!fresh && prev.sends >= 5) fail(429, 'Too many codes asked for. Please try again in an hour.');
     const ip = 'code-ip:' + (request.headers.get('cf-connecting-ip') || 'unknown');
     const { n: byIp } = await env.DB.prepare('SELECT COUNT(*) AS n FROM username_requests WHERE key = ? AND at > ?').bind(ip, at - HOUR).first();
@@ -1220,7 +1242,7 @@ async function api(request, env, url, ctx = {}) {
     }
     await env.DB.prepare('INSERT OR REPLACE INTO email_logins (email, code_hash, salt, expires_at, tries, sent_at, sends, first_sent) VALUES (?, ?, ?, ?, 0, ?, ?, ?)')
       .bind(mail, await sha256(code + salt), salt, at + 10 * 60000, at, fresh ? 1 : prev.sends + 1, fresh ? at : prev.first_sent).run();
-    return json({ mode: 'code', sent_to: mail });
+    return json({ mode: 'code', sent_to: mail, wait: CODE_WAIT / 1000 });
   }
   // The code from the email. Then: logged in (a registered captain), or a choice of how to log in, or sign-up.
   if (path === '/api/auth/verify' && method === 'POST') {
@@ -1384,11 +1406,11 @@ async function api(request, env, url, ctx = {}) {
         .bind(f.name, f.department, f.phone, f.designation, f.id_type, f.id_number, Date.now(), player.id));
       stmts.push(playerHistory(env, { ...me, name }, player.id, 'Edited by the player (as captain)', pc));
     }
-    // One login on a phone or tablet and one on a computer: confirming here logs out the older one of the same kind.
+    // Confirming here counts as logging in: past 3 places on phones and tablets (or 1 computer), the least used goes.
     if (!me.confirmed) {
       const dev = (await env.DB.prepare('SELECT device FROM sessions WHERE token_hash = ?').bind(me.tokenHash).first())?.device || 'computer';
       stmts.push(
-        env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 1 AND (device = ? OR device IS NULL)').bind(me.id, me.tokenHash, dev),
+        trimSessions(env, me.id, me.tokenHash, dev),
         env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ? AND confirmed = 0 AND COALESCE(created_at, 0) < ?').bind(me.id, me.tokenHash, Date.now() - 15 * 60000),
       );
     }

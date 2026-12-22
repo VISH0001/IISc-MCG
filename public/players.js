@@ -123,7 +123,7 @@
   function lockForm(form, locked) {
     for (const el of form.querySelectorAll('input, select, textarea')) if (el.name !== 'code') el.disabled = locked;
   }
-  function codeStep(form, sentTo) {
+  function codeStep(form, sentTo, wait) {
     form.querySelector('[data-code-step]')?.remove();
     const tools = form.querySelector('.team-tools') || form.querySelector('button[type="submit"]');
     tools.insertAdjacentHTML('beforebegin', `<div class="stack-gap code-step" data-code-step>
@@ -135,6 +135,7 @@
     if (!btn.dataset.label) btn.dataset.label = btn.textContent;
     btn.textContent = 'Confirm with the code';
     form.querySelector('input[name="code"]').focus();
+    MCG.cooldown(form.querySelector('[data-code="resend"]'), wait);
   }
   async function sendCoded(form, url, extra = {}) {
     if (!form.dataset.codeBound) {
@@ -151,8 +152,9 @@
         b.disabled = true;
         try {
           const r = await api(url, { method: 'POST', body: form._body });
-          toast(r.again ? 'A code was sent a moment ago. Ask the player to check their email, including spam.' : `New code sent to ${r.sent_to}`);
-        } catch (x) { toast(x.message, true); } finally { b.disabled = false; }
+          toast(r.again ? 'A code was sent less than 2 minutes ago and still works. Ask the player to check their email, including spam.' : `New code sent to ${r.sent_to}`);
+          MCG.cooldown(b, r.wait);
+        } catch (x) { toast(x.message, true); MCG.cooldown(b, x.data?.wait); }
       });
     }
     if (form._body && form.querySelector('[data-code-step]')) {
@@ -163,7 +165,7 @@
     const body = { ...(await readPlayer(form)), ...extra };
     const r = await api(url, { method: 'POST', body });
     if (!r.code_sent) return r;
-    form._body = body; lockForm(form, true); codeStep(form, r.sent_to);
+    form._body = body; lockForm(form, true); codeStep(form, r.sent_to, r.wait);
     toast(`Code sent to ${r.sent_to}`);
     return null;
   }

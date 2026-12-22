@@ -109,5 +109,16 @@ const MCG = (() => {
     return t.length === 0 ? 'Open' : t.length === 1 ? `${t[0]} vs Open` : `${t[0]} vs ${t[1]}`;
   };
 
-  return { initMenu, matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, leftText, TABS };
+  // "Send a new code" waits 2 minutes after each code: the button counts down until then.
+  function cooldown(btn, secs) {
+    clearInterval(btn._cool);
+    const label = btn.dataset.label || (btn.dataset.label = btn.textContent), until = Date.now() + (secs || 0) * 1000;
+    const tick = () => {
+      const left = Math.ceil((until - Date.now()) / 1000);
+      if (left <= 0) { clearInterval(btn._cool); btn.disabled = false; btn.textContent = label; return; }
+      btn.disabled = true; btn.textContent = `${label} (in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')})`;
+    };
+    tick(); btn._cool = setInterval(tick, 1000);
+  }
+  return { cooldown, initMenu, matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, leftText, TABS };
 })();
