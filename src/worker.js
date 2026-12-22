@@ -113,6 +113,10 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS member_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL, size INTEGER NOT NULL,
      uploaded_at INTEGER NOT NULL, uploaded_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS member_doc_parts (doc_id INTEGER NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (doc_id, idx))`,
+  // Codes emailed to a player to confirm their registration (or a profile update) made by a captain or admin.
+  // details_hash: the details shown in that email, so they cannot be changed after the player has confirmed them.
+  `CREATE TABLE IF NOT EXISTS player_codes (email TEXT PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, details_hash TEXT NOT NULL,
+     player_id INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL, sent_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS email_tickets (token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS password_resets (
      user_id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
@@ -131,6 +135,11 @@ const NEW_COLUMNS = [
   ['sessions', 'device', 'TEXT'], ['sessions', 'created_at', 'INTEGER'], // 'mobile' (phone or tablet) or 'computer'
   ['users', 'player_id', 'INTEGER'], // a captain's own player record
   ['players', 'member_until', 'TEXT'], ['players', 'member_doc', 'INTEGER'], // RA / Postdoc: Gymkhana membership end date and PDF
+  // Students and RA / Postdoc: confirmed by the player (code by email) until verified_until; verify_asked_at: picked to
+  // confirm their profile. former_at: no match for 6 months (players) or no booking for 6 months (captains).
+  // active_since: when brought back (the 6 months count from then).
+  ['players', 'verified_until', 'TEXT'], ['players', 'verify_asked_at', 'INTEGER'], ['players', 'former_at', 'INTEGER'], ['players', 'active_since', 'INTEGER'],
+  ['users', 'former_at', 'INTEGER'], ['users', 'active_since', 'INTEGER'],
 ];
 
 // ---------- small helpers ----------
@@ -196,6 +205,7 @@ function mobile(v, what = 'mobile number') {
 function email(v, iiscOnly = false) {
   const s = String(v ?? '').trim().toLowerCase();
   if (s.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) fail(400, 'Please enter a valid email address.');
+  if (iiscOnly && /alumni/i.test(s)) fail(400, ALUMNI_MSG);
   if (iiscOnly && !isIiscEmail(s)) fail(400, 'Please enter an IISc email address (ending in @iisc.ac.in).');
   return s;
 }
@@ -206,7 +216,9 @@ function deviceOf(request, hint) {
   return request.headers.get('sec-ch-ua-mobile') === '?1' || /Mobi|Android|iPhone|iPad|iPod|Tablet|Silk|Kindle/i.test(ua) ? 'mobile' : 'computer';
 }
 // Captains and admins log in with an IISc email (name@iisc.ac.in, or a department address ending in iisc.ac.in).
-const isIiscEmail = (s) => /@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(s);
+// An IISc address of a current member: alumni addresses (…@alumni.iisc.ac.in, or with "alumni" anywhere) do not count.
+const isIiscEmail = (s) => /@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(s) && !/alumni/i.test(s);
+const ALUMNI_MSG = 'Alumni email addresses cannot be used. Please use a current IISc email address.';
 const needsCode = (env, u) => u && (u.role === 'captain' || u.role === 'admin') && emailReady(env);
 function optDate(v, what) {
   if (v === undefined || v === null || v === '') return null;
@@ -252,7 +264,7 @@ async function currentUser(env, request) {
   const tokenHash = await sha256(token);
   const row = await env.DB.prepare(
     `SELECT u.id, u.username, u.role, u.team, u.phone, u.name, u.email, u.player_id, s.expires_at, s.confirmed FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > ?`).bind(tokenHash, Date.now()).first();
+     WHERE s.token_hash = ? AND s.expires_at > ? AND u.former_at IS NULL`).bind(tokenHash, Date.now()).first();
   if (!row) return null;
   row.tokenHash = tokenHash;
   // Keep active users logged in: push the expiry forward, at most once a day.
@@ -623,7 +635,7 @@ async function bookingAlerts(env, me, kind, b) {
     ? { title: `Place free: play ${other.team}`, body: `A place opened on ${when} against ${other.team}. Book it on the site before someone else does.`, url: '/dashboard#book' }
     : { title: `Slot free: ${nice(b.date)}, ${t12(b.start_time)}`, body: `The slot on ${when} is free again. Book it on the site before someone else does.`, url: '/dashboard#book' };
   await env.DB.prepare(`INSERT INTO outbox (user_id, title, body, url, tag, created_at)
-    SELECT u.id, ?, ?, ?, ?, ? FROM users u WHERE u.role = 'captain' AND u.id != ?
+    SELECT u.id, ?, ?, ?, ?, ? FROM users u WHERE u.role = 'captain' AND u.former_at IS NULL AND u.id != ?
       AND (SELECT COUNT(*) FROM bookings x WHERE x.captain_id = u.id AND x.date BETWEEN ? AND ?) < ?
       AND NOT EXISTS (SELECT 1 FROM bookings y WHERE y.date = ? AND y.start_time = ? AND y.captain_id = u.id)
       AND NOT EXISTS (SELECT 1 FROM bans z WHERE z.user_id = u.id AND (z.until IS NULL OR z.until >= ?))
@@ -826,7 +838,8 @@ async function schedule(env, from, days) {
 // ---------- players ----------
 const DESIGNATIONS = { student: 'Student', ra: 'RA / Postdoc etc.', faculty: 'Faculty', officer: 'Officer' };
 // Form messages ("Please enter …") reworded for a row of a sheet.
-const importError = (m) => /IISc email/.test(m) ? 'IISc email is missing or does not end in @iisc.ac.in.'
+const importError = (m) => /Alumni/.test(m) ? 'Alumni email addresses cannot be used.'
+  : /IISc email/.test(m) ? 'IISc email is missing or does not end in @iisc.ac.in.'
   : /valid email/.test(m) ? 'Email is missing or not valid.'
   : /mobile number/.test(m) ? 'Mobile is missing or not a valid 10-digit number.'
   : /player's name/.test(m) ? (/too long/.test(m) ? 'Name is too long (max 60 characters).' : 'Name is missing.') : m;
@@ -897,6 +910,123 @@ async function saveMembership(env, playerId, mem, me) {
 }
 const memberChange = (p, mem) => [{ field: 'Gymkhana membership', from: p && p.member_until ? `valid until ${nice(p.member_until)}` : '(none)',
   to: `${mem.bytes ? 'new PDF, ' : ''}valid until ${nice(mem.until)}` }];
+// Students and RA / Postdoc etc. confirm their own details by a code sent to their email. Once confirmed, that lasts
+// about 6 months (verified_until). A player picked to confirm (verify_asked_at) or whose confirmation has run out must
+// confirm again before a captain can add them to a squad. Faculty and officers never need to.
+const NEEDS_CODE = new Set(['student', 'ra']);
+const needsVerify = (p, date) => NEEDS_CODE.has(p.designation) && (p.verified_until ? p.verified_until < date : !!p.verify_asked_at);
+// The end of a new confirmation: about 6 months ahead, on the first day with fewer than 5 other ends, so that only a
+// few profiles run out on any one day.
+async function verifiedUntil(env) {
+  let d = addDays(istNow().date, 182);
+  const { results } = await env.DB.prepare(`SELECT verified_until AS d, COUNT(*) AS n FROM players WHERE verified_until >= ? GROUP BY verified_until`).bind(d).all();
+  const full = new Set(results.filter((r) => r.n >= 5).map((r) => r.d));
+  while (full.has(d)) d = addDays(d, 1);
+  return d;
+}
+// What the player confirms in the email: their name, and the SR No. for a student.
+const codeDetails = (f) => JSON.stringify([f.email, f.name.trim().toLowerCase(), f.designation, f.designation === 'student' ? f.id_number : '']);
+// Emails a 6-digit code to the player (works for 5 minutes) listing the details the captain or admin entered.
+async function sendPlayerCode(env, me, f, playerId) {
+  const at = Date.now(), prev = await env.DB.prepare('SELECT * FROM player_codes WHERE email = ?').bind(f.email).first();
+  const dh = await sha256(codeDetails(f));
+  // Asked again within 30 seconds for the same details: the code already sent still works.
+  if (prev && prev.details_hash === dh && at - prev.sent_at < 30000 && at < prev.expires_at) return { sent_to: f.email, again: true };
+  if (!emailReady(env)) fail(503, 'The site cannot send emails right now, so players cannot confirm their registration. Please try again later.');
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+  const salt = b64e(crypto.getRandomValues(new Uint8Array(16)));
+  const by = me.role === 'captain' ? `Team captain ${me.name || 'of ' + (me.team || 'a team')}${me.team ? ` (${me.team})` : ''}` : `Admin ${me.name || ''}`.trim();
+  const byShort = me.name || (me.role === 'captain' ? 'your captain' : 'the admin');
+  const update = !!playerId;
+  const body = `${by} ${update ? 'is asking you to confirm your registration' : 'wants to register you'} on the IISc MCG booking portal, so that you can ${update ? 'keep playing' : 'play'} for teams in matches at the Main Cricket Ground.\n\n`
+    + `Details entered by ${byShort}:\nName: ${f.name}\n${f.designation === 'student' ? `SR No. (last 5 digits): ${f.id_number}\n` : ''}\n`
+    + `If these details are correct, share this code with ${me.role === 'captain' ? 'your captain' : 'the admin'} only: ${code}\n\n`
+    + `If they are not correct, or you do not want to be registered, please ignore this email.\n\n— IISc Main Cricket Ground booking site`;
+  try {
+    await sendEmail(env, f.email, `${byShort} ${update ? 'asks you to confirm your registration' : 'wants to register you'} for IISc MCG matches`, body);
+    await noteEmail(env, true);
+  } catch (e) { await noteEmail(env, false, e.message); fail(502, `We could not email the code to ${f.email}. Please check the email address, or try again in a few minutes.`); }
+  await env.DB.prepare('INSERT OR REPLACE INTO player_codes (email, code_hash, salt, details_hash, player_id, expires_at, tries, sent_at, sent_by) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)')
+    .bind(f.email, await sha256(code + salt), salt, dh, playerId || 0, at + 5 * 60000, at, me.id).run();
+  return { sent_to: f.email };
+}
+// Checks the code the player shared. The details must be the ones the email listed.
+async function checkPlayerCode(env, f, code, playerId) {
+  const r = await env.DB.prepare('SELECT * FROM player_codes WHERE email = ?').bind(f.email).first();
+  if (!r || (r.player_id || 0) !== (playerId || 0)) fail(400, 'Please send the code to the player first.', { code_needed: true });
+  if (Date.now() > r.expires_at) fail(400, 'That code has expired (codes work for 5 minutes). Tap "Send a new code".', { code_needed: true });
+  if (r.tries >= 5) fail(429, 'Too many wrong codes. Tap "Send a new code".', { code_needed: true });
+  if (r.details_hash !== await sha256(codeDetails(f))) fail(400, 'The name, designation, SR No. or email has changed since the code was sent. Tap "Send a new code" so the player can check the new details.', { code_needed: true });
+  const c = String(code ?? '').replace(/\s/g, '');
+  if (!/^\d{6}$/.test(c) || !sameString(await sha256(c + r.salt), r.code_hash)) {
+    await env.DB.prepare('UPDATE player_codes SET tries = tries + 1 WHERE email = ?').bind(f.email).run();
+    fail(400, `That code is not right. ${4 - r.tries > 0 ? `${4 - r.tries} ${4 - r.tries === 1 ? 'try' : 'tries'} left.` : 'Tap "Send a new code".'}`);
+  }
+  await env.DB.prepare('DELETE FROM player_codes WHERE email = ?').bind(f.email).run();
+}
+// Daily jobs, from the 15-minute timer:
+//  - on a day with at least one booked match, 5 players who have never confirmed their profile (students and RA /
+//    Postdoc, from 5 different departments) are picked to confirm it, until everyone has;
+//  - players with no match and captains with no booking for 6 months become former players / former captains
+//    (an active captain's own player record stays, as they still log in and book).
+async function dailyJobs(env, now) {
+  const s = Object.fromEntries((await env.DB.prepare(`SELECT name, val FROM settings WHERE name IN ('verify_pick_date', 'former_date', 'captains_confirmed')`).all()).results.map((r) => [r.name, r.val]));
+  // Once: captains who signed up before codes for players began confirmed their own details with their login code,
+  // so their player records count as confirmed (ends spread out like any other confirmation).
+  if (!s.captains_confirmed) {
+    const { results } = await env.DB.prepare(`SELECT p.id FROM players p JOIN users u ON u.player_id = p.id AND u.role = 'captain'
+        WHERE p.designation IN ('student', 'ra') AND p.verified_until IS NULL`).all();
+    const stmts = [env.DB.prepare(`INSERT OR REPLACE INTO settings (name, val) VALUES ('captains_confirmed', ?)`).bind(now.date)];
+    if (results.length) {
+      const first = addDays(now.date, 182);
+      const n = Object.fromEntries((await env.DB.prepare('SELECT verified_until AS d, COUNT(*) AS n FROM players WHERE verified_until >= ? GROUP BY verified_until').bind(first).all()).results.map((r) => [r.d, r.n]));
+      let d = first;
+      for (const r of results) {
+        while ((n[d] || 0) >= 5) d = addDays(d, 1);
+        n[d] = (n[d] || 0) + 1;
+        stmts.push(env.DB.prepare('UPDATE players SET verified_until = ? WHERE id = ?').bind(d, r.id));
+      }
+    }
+    for (let i = 0; i < stmts.length; i += 90) await env.DB.batch(stmts.slice(i, i + 90));
+  }
+  if (s.verify_pick_date !== now.date && await env.DB.prepare('SELECT 1 AS x FROM bookings WHERE date = ? LIMIT 1').bind(now.date).first()) {
+    const { results } = await env.DB.prepare(`SELECT id, department FROM players WHERE designation IN ('student', 'ra') AND former_at IS NULL
+        AND verified_until IS NULL AND verify_asked_at IS NULL`).all();
+    const byDept = new Map();
+    for (const p of results) (byDept.get(p.department) || byDept.set(p.department, []).get(p.department)).push(p.id);
+    const rand = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+    const depts = [...byDept.keys()], picked = [];
+    while (picked.length < 5 && depts.length) {
+      const ids = byDept.get(depts.splice(rand(depts.length), 1)[0]);
+      picked.push(ids[rand(ids.length)]);
+    }
+    const stmts = [env.DB.prepare(`INSERT OR REPLACE INTO settings (name, val) VALUES ('verify_pick_date', ?)`).bind(now.date)];
+    if (picked.length) {
+      stmts.push(env.DB.prepare(`UPDATE players SET verify_asked_at = ? WHERE id IN (${picked.map(() => '?').join(',')})`).bind(Date.now(), ...picked));
+      stmts.push(...picked.map((id) => playerHistory(env, null, id, 'Asked to confirm their profile (picked at random)')));
+    }
+    await env.DB.batch(stmts);
+    if (picked.length) await act(env, null, 'Picked players to confirm their profile', `${picked.length} players`);
+  }
+  if (s.former_date !== now.date) {
+    const cutoffDate = addDays(now.date, -182), cutoffMs = Date.now() - 182 * 86400000, t = Date.now();
+    const { results: fp } = await env.DB.prepare(`SELECT id, name FROM players p WHERE former_at IS NULL AND COALESCE(active_since, created_at) < ?
+        AND NOT EXISTS (SELECT 1 FROM squad_players sp JOIN bookings b ON b.id = sp.booking_id WHERE sp.player_id = p.id AND b.date >= ?)
+        AND NOT EXISTS (SELECT 1 FROM users c WHERE c.player_id = p.id AND c.role = 'captain' AND c.former_at IS NULL)`).bind(cutoffMs, cutoffDate).all();
+    const { results: fc } = await env.DB.prepare(`SELECT id, name, team FROM users u WHERE role = 'captain' AND former_at IS NULL AND COALESCE(active_since, created_at) < ?
+        AND NOT EXISTS (SELECT 1 FROM booking_history h WHERE h.captain_id = u.id AND h.action IN ('Booked', 'Added by admin') AND h.at >= ?)
+        AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.captain_id = u.id AND (b.created_at >= ? OR b.date >= ?))`).bind(cutoffMs, cutoffMs, cutoffMs, now.date).all();
+    const stmts = [env.DB.prepare(`INSERT OR REPLACE INTO settings (name, val) VALUES ('former_date', ?)`).bind(now.date)];
+    for (let i = 0; i < fp.length; i += 90) { const part = fp.slice(i, i + 90).map((p) => p.id); stmts.push(env.DB.prepare(`UPDATE players SET former_at = ? WHERE id IN (${part.map(() => '?').join(',')})`).bind(t, ...part)); }
+    for (const u of fc) stmts.push(
+      env.DB.prepare('UPDATE users SET former_at = ? WHERE id = ?').bind(t, u.id),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(u.id),
+      env.DB.prepare('DELETE FROM push_subs WHERE user_id = ?').bind(u.id));
+    await env.DB.batch(stmts);
+    if (fp.length) await act(env, null, 'Moved to former players (no match in 6 months)', fp.slice(0, 40).map((p) => p.name).join(', ') + (fp.length > 40 ? ` and ${fp.length - 40} more` : ''));
+    if (fc.length) await act(env, null, 'Moved to former captains (no booking in 6 months)', fc.map((u) => `${u.team}${u.name ? ` (${u.name})` : ''}`).join(', '));
+  }
+}
 // Another registered player with the same email, mobile or SR No. Returns a message saying which, or null.
 async function duplicatePlayer(env, f, exceptId = 0) {
   const d = await env.DB.prepare(`SELECT name, department, email, phone, id_type, id_number FROM players
@@ -977,7 +1107,7 @@ async function api(request, env, url, ctx = {}) {
   if (path === '/api/captains' && method === 'GET') {
     const { results } = await env.DB.prepare(`SELECT COALESCE(NULLIF(team, ''), username) AS team, COALESCE(name, '') AS name,
         CASE WHEN name IS NULL OR name = '' THEN '' ELSE COALESCE(phone, '') END AS phone, COALESCE(email, '') AS email
-      FROM users WHERE role = 'captain' ORDER BY team COLLATE NOCASE`).all();
+      FROM users WHERE role = 'captain' AND former_at IS NULL ORDER BY team COLLATE NOCASE`).all();
     return json({ captains: results });
   }
 
@@ -1029,8 +1159,9 @@ async function api(request, env, url, ctx = {}) {
   // The logins that use an email, and the ways it can log in.
   const loginsFor = async (mail) => {
     const { results } = await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ? ORDER BY id').bind(mail).all();
-    const ceo = results.find((u) => u.role === 'ceo'), admin = results.find((u) => u.role === 'admin'), captain = results.find((u) => u.role === 'captain');
-    return { ceo, admin, captain, roles: [...(ceo ? ['ceo', 'admin'] : admin ? ['admin'] : []), 'captain'] };
+    const ceo = results.find((u) => u.role === 'ceo'), admin = results.find((u) => u.role === 'admin');
+    const captain = results.find((u) => u.role === 'captain' && !u.former_at), former = results.find((u) => u.role === 'captain' && u.former_at);
+    return { ceo, admin, captain, former, roles: [...(ceo ? ['ceo', 'admin'] : admin ? ['admin'] : []), 'captain'] };
   };
   // What signing up shows: the player record already saved with this email (if any) and the departments.
   const signupInfo = async (mail) => {
@@ -1058,6 +1189,7 @@ async function api(request, env, url, ctx = {}) {
     }
     const mail = email(raw);
     const ceoMail = !!(ceo && ceo.email && ceo.email.toLowerCase() === mail);
+    if (!ceoMail && /alumni/i.test(mail)) fail(400, ALUMNI_MSG);
     if (!ceoMail && !isIiscEmail(mail)) fail(400, 'Please use your IISc email (ending in iisc.ac.in).');
     if (!emailReady(env)) {
       if (ceoMail) return json({ mode: 'password', note: 'Email codes are not working right now, so please log in with your password.' });
@@ -1140,11 +1272,12 @@ async function api(request, env, url, ctx = {}) {
     const body = await readBody(request, 6000000);
     const t = await ticketFrom(body);
     const keys = ['u:' + t.email];
-    const { captain } = await loginsFor(t.email);
+    const { captain, former } = await loginsFor(t.email);
     if (captain) return loggedIn(captain, body, keys, t.hash);
+    if (/alumni/i.test(t.email)) fail(400, ALUMNI_MSG);
     if (!isIiscEmail(t.email)) fail(400, 'Captains sign up with an IISc email (ending in iisc.ac.in).');
     const team = text(body.team, 60, 'your team name');
-    const taken = await env.DB.prepare(`SELECT name, team FROM users WHERE role = 'captain' AND lower(team) = lower(?)`).bind(team).first();
+    const taken = await env.DB.prepare(`SELECT name, team FROM users WHERE role = 'captain' AND former_at IS NULL AND lower(team) = lower(?)`).bind(team).first();
     if (taken) fail(409, `${taken.team} already has a captain${taken.name ? ` (${taken.name})` : ''}. Please use another team name, or ask an admin if this needs to change.`);
     const f = await playerFields(env, { ...body, email: t.email });
     const old = await env.DB.prepare('SELECT * FROM players WHERE lower(email) = ?').bind(t.email).first();
@@ -1153,17 +1286,24 @@ async function api(request, env, url, ctx = {}) {
     const mem = f.designation === 'ra' ? membershipInput(body, !(old && old.designation === 'ra' && memberOk(old, now.date))) : null;
     const dupMsg = await duplicatePlayer(env, f, old ? old.id : 0);
     if (dupMsg) fail(409, `${dupMsg} If that is you, please ask an admin to correct the player record.`);
-    const uname = 'captain:' + t.email, at = Date.now();
-    const addUser = env.DB.prepare(`INSERT INTO users (username, role, team, name, email, phone, pass_salt, pass_hash, created_at, player_id)
+    const uname = former ? former.username : 'captain:' + t.email, at = Date.now();
+    // The code the captain logged in with confirms their own player details (for about 6 months). A former captain
+    // signing up again gets their old login back, with the new team name; a former player is brought back too.
+    const until = await verifiedUntil(env);
+    const addUser = former
+      ? env.DB.prepare(`UPDATE users SET team = ?, name = ?, phone = ?, former_at = NULL, active_since = ?, player_id = (SELECT id FROM players WHERE lower(email) = ?) WHERE id = ?`)
+        .bind(team, f.name, f.phone, at, t.email, former.id)
+      : env.DB.prepare(`INSERT INTO users (username, role, team, name, email, phone, pass_salt, pass_hash, created_at, player_id)
         VALUES (?, 'captain', ?, ?, ?, ?, '', '', ?, (SELECT id FROM players WHERE lower(email) = ?))`).bind(uname, team, f.name, t.email, f.phone, at, t.email);
     try {
       await env.DB.batch(old ? [
-        env.DB.prepare('UPDATE players SET name = ?, department = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ? WHERE id = ?')
-          .bind(f.name, f.department, f.phone, f.designation, f.id_type, f.id_number, at, old.id),
+        env.DB.prepare(`UPDATE players SET name = ?, department = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ?,
+            verified_until = ?, verify_asked_at = NULL, active_since = CASE WHEN former_at IS NULL THEN active_since ELSE ? END, former_at = NULL WHERE id = ?`)
+          .bind(f.name, f.department, f.phone, f.designation, f.id_type, f.id_number, at, NEEDS_CODE.has(f.designation) ? until : null, at, old.id),
         addUser,
       ] : [
-        env.DB.prepare(`INSERT INTO players (name, department, email, phone, designation, id_type, id_number, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-          .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, at),
+        env.DB.prepare(`INSERT INTO players (name, department, email, phone, designation, id_type, id_number, created_at, verified_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, at, NEEDS_CODE.has(f.designation) ? until : null),
         addUser,
         env.DB.prepare('UPDATE players SET created_by = (SELECT id FROM users WHERE username = ?) WHERE lower(email) = ?').bind(uname, t.email),
       ]);
@@ -1177,10 +1317,10 @@ async function api(request, env, url, ctx = {}) {
     await env.DB.batch([
       old ? (pc.length ? playerHistory(env, user, old.id, 'Edited by the player at captain sign-up', pc) : null) : playerHistory(env, user, user.player_id, 'Added (captain sign-up)'),
       env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .bind(user.id, at, user.id, whoName(user), 'captain', 'Signed up as captain', JSON.stringify([
+        .bind(user.id, at, user.id, whoName(user), 'captain', former ? 'Signed up again as captain (was a former captain)' : 'Signed up as captain', JSON.stringify([
           { field: 'Team', from: '', to: team }, { field: 'Name', from: '', to: f.name }, { field: 'Email', from: '', to: t.email }, { field: 'Mobile', from: '', to: f.phone }])),
     ].filter(Boolean));
-    await act(env, user, 'Signed up as captain', `${team} · ${f.name}${old ? ' (already a registered player)' : ' (also registered as a player)'}`);
+    await act(env, user, former ? 'Signed up again as captain' : 'Signed up as captain', `${team} · ${f.name}${former ? ` (former captain of ${former.team})` : ''}${old ? ' (already a registered player)' : ' (also registered as a player)'}`);
     return loggedIn(user, body, keys, t.hash);
   }
   // The main admin's password (only the main admin login has one).
@@ -1535,7 +1675,7 @@ async function api(request, env, url, ctx = {}) {
     let team, captainId, perTeam = null, range = cycleRange({});
     if (isStaff(me)) {
       if (body.captain_id) {
-        const cap = await env.DB.prepare(`SELECT id, team FROM users WHERE id = ? AND role = 'captain'`).bind(Number(body.captain_id)).first() || fail(400, 'That captain no longer exists.');
+        const cap = await env.DB.prepare(`SELECT id, team FROM users WHERE id = ? AND role = 'captain' AND former_at IS NULL`).bind(Number(body.captain_id)).first() || fail(400, 'That captain is no longer active.');
         team = cap.team || 'Team'; captainId = cap.id;
       } else { team = text(body.team, 60, 'a team name'); captainId = null; }
     } else {
@@ -1633,6 +1773,26 @@ async function api(request, env, url, ctx = {}) {
   }
 
   // --- players ---
+  // Former players (no match for 6 months): admins only, with their last match.
+  if (path === '/api/players/former' && method === 'GET') {
+    needStaff();
+    const { results } = await env.DB.prepare(`SELECT p.id, p.name, p.department, p.designation, p.email, p.phone, p.id_type, p.id_number, p.created_at, p.former_at,
+        (SELECT MAX(b.date) FROM squad_players sp JOIN bookings b ON b.id = sp.booking_id WHERE sp.player_id = p.id) AS last_match,
+        (SELECT COUNT(*) FROM squad_players sp WHERE sp.player_id = p.id) AS matches
+      FROM players p WHERE p.former_at IS NOT NULL ORDER BY p.former_at DESC, p.name COLLATE NOCASE LIMIT 3000`).all();
+    return json({ players: results });
+  }
+  if ((m = path.match(/^\/api\/players\/(\d+)\/restore$/)) && method === 'POST') {
+    needStaff();
+    const p = await env.DB.prepare('SELECT id, name, department, former_at FROM players WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That player no longer exists.');
+    if (!p.former_at) return json({ ok: true });
+    await env.DB.batch([
+      env.DB.prepare('UPDATE players SET former_at = NULL, active_since = ? WHERE id = ?').bind(Date.now(), p.id),
+      playerHistory(env, me, p.id, 'Brought back from former players'),
+    ]);
+    await act(env, me, 'Brought back player', `${p.name} · ${p.department}`);
+    return json({ ok: true });
+  }
   if (path === '/api/players' && method === 'GET') {
     needUser();
     const staff = isStaff(me);
@@ -1652,7 +1812,7 @@ async function api(request, env, url, ctx = {}) {
     // Best matches first: the name starts with the first word, then any part of the name starts with it, then the rest.
     const like = (t) => t.replace(/[\\%_]/g, (c) => '\\' + c);
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
-    const where = terms.length ? 'WHERE ' + terms.map(() => `p.name LIKE ? ESCAPE '\\'`).join(' AND ') : '';
+    const where = 'WHERE p.former_at IS NULL' + terms.map(() => ` AND p.name LIKE ? ESCAPE '\\'`).join('');
     const args = terms.map((t) => `%${like(t)}%`);
     const order = terms.length
       ? `CASE WHEN p.name LIKE ? ESCAPE '\\' THEN 0 WHEN p.name LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, p.name COLLATE NOCASE`
@@ -1671,40 +1831,96 @@ async function api(request, env, url, ctx = {}) {
       const out = { id: p.id, name: p.name, department: p.department, designation: p.designation || '', email: p.email, phone: p.phone, played: counts[p.id] || 0, ban: bans[p.id] || null };
       // Membership dates are for admins; captains only learn whether it needs updating.
       if (p.designation === 'ra') Object.assign(out, { member_ok: memberOk(p, booking ? booking.date : now.date), ...(staff ? { member_until: p.member_until || null, member_doc: !!p.member_doc } : {}) });
-      if (staff) Object.assign(out, { id_type: p.id_type, id_number: p.id_number, added_by: p.added_by, added_role: p.added_role, created_at: p.created_at, edits: p.edits });
+      // Whether the player must confirm their profile (a code to their email) before they can be added to a squad.
+      // Like membership dates, when a confirmation runs out is for admins only.
+      out.needs_verify = needsVerify(p, booking ? booking.date : now.date);
+      if (staff) Object.assign(out, { id_type: p.id_type, id_number: p.id_number, added_by: p.added_by, added_role: p.added_role, created_at: p.created_at, edits: p.edits,
+        verified_until: p.verified_until || null, verify_asked: !!p.verify_asked_at });
       if (booking) {
         let why = '';
         if (otherIds.has(p.id)) why = 'Playing for the other team in this match';
         else if (out.ban) why = `Banned${out.ban.until ? ` until ${nice(out.ban.until)}` : ''}: ${out.ban.reason}`;
         else if (limitApplies && out.played >= s.player_limit) why = `Already in ${out.played} ${out.played === 1 ? 'match' : 'matches'} this cycle (limit ${s.player_limit})`;
-        else if (!memberOk(p, booking.date)) { why = p.member_doc ? `Gymkhana membership ended ${nice(p.member_until)}` : 'Gymkhana membership not uploaded'; out.needs_member = true; }
+        else if (out.needs_verify) { why = 'Profile needs to be confirmed by the player'; out.fix = 'verify'; }
+        else if (!memberOk(p, booking.date)) { why = p.member_doc ? `Gymkhana membership ended ${nice(p.member_until)}` : 'Gymkhana membership not uploaded'; out.needs_member = true; out.fix = 'member'; }
         out.available = !why; out.why = why; out.in_squad = thisIds.has(p.id);
       }
       return out;
     });
     return json({ players, player_limit: s.player_limit, cycle: { from: s.cycle_start, to: s.until } });
   }
+  // Registering a player. Students and RA / Postdoc etc. registered by a captain or an admin confirm it themselves:
+  // the first call (no code) checks the details and emails the player a code listing them; the second call, with the
+  // code the player shared, registers them. The main admin, and faculty and officers, need no code.
+  // A former player registered again with the same email is brought back, with the new details.
   if (path === '/api/players' && method === 'POST') {
     needUser();
     const body = await readBody(request, 6000000);
     const f = await playerFields(env, body);
     const mem = f.designation === 'ra' ? membershipInput(body, true) : null;
-    const dupMsg = await duplicatePlayer(env, f);
-    if (dupMsg) fail(409, `${dupMsg} Search for the player instead of registering them again.`);
-    let r;
+    const back = await env.DB.prepare('SELECT * FROM players WHERE lower(email) = ? AND former_at IS NOT NULL').bind(f.email).first();
+    const dupMsg = await duplicatePlayer(env, f, back ? back.id : 0);
+    if (dupMsg) {
+      const d = await env.DB.prepare(`SELECT former_at FROM players WHERE id != ? AND (email = ? OR phone = ? OR (? = 'sr' AND id_type = 'sr' AND id_number = ?)) LIMIT 1`)
+        .bind(back ? back.id : 0, f.email, f.phone, f.id_type, f.id_number).first();
+      fail(409, d && d.former_at ? `${dupMsg.replace(/\.$/, '')} (a former player, with no match in 6 months). To bring them back, register them with the same email as before, or ask an admin.`
+        : `${dupMsg} Search for the player instead of registering them again.`);
+    }
+    const coded = NEEDS_CODE.has(f.designation) && me.role !== 'ceo';
+    if (coded && !String(body.code ?? '').trim()) return json({ code_sent: true, ...(await sendPlayerCode(env, me, f, 0)) });
+    if (coded) await checkPlayerCode(env, f, body.code, 0);
+    const until = NEEDS_CODE.has(f.designation) ? await verifiedUntil(env) : null, at = Date.now();
+    let id;
     try {
-      r = await env.DB.prepare(`INSERT INTO players (name, department, email, phone, designation, id_type, id_number, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, me.id, Date.now()).run();
+      if (back) {
+        await env.DB.prepare(`UPDATE players SET name = ?, department = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ?,
+            verified_until = ?, verify_asked_at = NULL, former_at = NULL, active_since = ? WHERE id = ?`)
+          .bind(f.name, f.department, f.phone, f.designation, f.id_type, f.designation === 'ra' && back.id_type === 'gymkhana' ? back.id_number || '' : f.id_number, at, until, at, back.id).run();
+        id = back.id;
+      } else {
+        const r = await env.DB.prepare(`INSERT INTO players (name, department, email, phone, designation, id_type, id_number, created_by, created_at, verified_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, me.id, at, until).run();
+        id = r.meta.last_row_id;
+      }
     } catch (e) {
       if (/UNIQUE/i.test(String(e))) {
-        fail(409, `${(await duplicatePlayer(env, f)) || 'This player is already registered.'} Search for the player instead of registering them again.`);
+        fail(409, `${(await duplicatePlayer(env, f, back ? back.id : 0)) || 'This player is already registered.'} Search for the player instead of registering them again.`);
       }
       throw e;
     }
-    if (mem) await saveMembership(env, r.meta.last_row_id, mem, me);
-    await playerHistory(env, me, r.meta.last_row_id, 'Added').run();
-    await act(env, me, 'Registered player', `${f.name} · ${DESIGNATIONS[f.designation]} · ${f.department}${mem ? ` · membership until ${nice(mem.until)}` : ''}`);
-    return json({ ok: true, player: { id: r.meta.last_row_id, name: f.name, department: f.department } });
+    if (mem) await saveMembership(env, id, mem, me);
+    const how = coded ? ' (confirmed by the player with the emailed code)' : '';
+    await playerHistory(env, me, id, back ? `Brought back: registered again${how}` : `Added${how}`, back ? playerChanges(back, f).concat(mem ? memberChange(back, mem) : []) : []).run();
+    await act(env, me, back ? 'Registered former player again' : 'Registered player', `${f.name} · ${DESIGNATIONS[f.designation]} · ${f.department}${mem ? ` · membership until ${nice(mem.until)}` : ''}${coded ? ' · confirmed by the player' : ''}`);
+    return json({ ok: true, player: { id, name: f.name, department: f.department }, brought_back: !!back });
+  }
+  // Confirming a player's profile (when picked to, or when the last confirmation has run out): the captain or admin
+  // checks the details (and may correct them), the player gets a code by email, and the code confirms it for about
+  // 6 months. Captains are not shown SR numbers, so they type it. The main admin needs no code.
+  if ((m = path.match(/^\/api\/players\/(\d+)\/verify$/)) && method === 'POST') {
+    needUser();
+    const p = await env.DB.prepare('SELECT * FROM players WHERE id = ? AND former_at IS NULL').bind(Number(m[1])).first() || fail(404, 'That player is no longer registered.');
+    const body = await readBody(request, 6000000);
+    const f = await playerFields(env, body);
+    if (f.designation === 'ra' && p.id_type === 'gymkhana') f.id_number = p.id_number || '';
+    const forDate = isDate(body.for_date) ? body.for_date : '';
+    const mem = f.designation === 'ra' ? membershipInput(body, !(p.designation === 'ra' && memberOk(p, forDate || now.date)), forDate) : null;
+    const dupMsg = await duplicatePlayer(env, f, p.id);
+    if (dupMsg) fail(409, dupMsg);
+    const coded = me.role !== 'ceo';
+    if (coded && !String(body.code ?? '').trim()) return json({ code_sent: true, ...(await sendPlayerCode(env, me, f, p.id)) });
+    if (coded) await checkPlayerCode(env, f, body.code, p.id);
+    const until = NEEDS_CODE.has(f.designation) ? await verifiedUntil(env) : null;
+    try {
+      await env.DB.prepare(`UPDATE players SET name = ?, department = ?, email = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ?,
+          verified_until = ?, verify_asked_at = NULL WHERE id = ?`)
+        .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, Date.now(), until, p.id).run();
+    } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'Another player already has this email, mobile number or SR No.'); throw e; }
+    if (mem) await saveMembership(env, p.id, mem, me);
+    const changes = playerChanges(p, f).concat(mem ? memberChange(p, mem) : []);
+    await playerHistory(env, me, p.id, coded ? 'Profile confirmed by the player (emailed code)' : 'Profile confirmed by the main admin', changes).run();
+    await act(env, me, 'Confirmed player profile', `${f.name} · ${f.department}${changes.length ? ` · changed: ${changes.map((c) => c.field).join(', ')}` : ''}`);
+    return json({ ok: true, player: { id: p.id, name: f.name, department: f.department } });
   }
   // --- import many players at once from a sheet (CEO only). check: true only checks and changes nothing. ---
   if (path === '/api/players/import' && method === 'POST') {
@@ -1849,9 +2065,11 @@ async function api(request, env, url, ctx = {}) {
       const mem = f.designation === 'ra' ? membershipInput(body, false) : null;
       const dupMsg = await duplicatePlayer(env, f, p.id);
       if (dupMsg) fail(409, dupMsg);
+      // An admin giving a student or RA / Postdoc a new email: the player confirms their profile again from that email.
+      const reconfirm = me.role !== 'ceo' && NEEDS_CODE.has(f.designation) && f.email.toLowerCase() !== String(p.email).toLowerCase();
       try {
-        await env.DB.prepare('UPDATE players SET name = ?, department = ?, email = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ? WHERE id = ?')
-          .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, Date.now(), p.id).run();
+        await env.DB.prepare(`UPDATE players SET name = ?, department = ?, email = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ?${reconfirm ? ', verified_until = NULL, verify_asked_at = ?' : ''} WHERE id = ?`)
+          .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, Date.now(), ...(reconfirm ? [Date.now()] : []), p.id).run();
       } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'Another player already has this email, mobile number or SR No.'); throw e; }
       const numLabel = (t) => (t === 'sr' ? 'SR No.' : t === 'gymkhana' ? 'Membership No.' : 'Number');
       const changes = [];
@@ -1893,7 +2111,7 @@ async function api(request, env, url, ctx = {}) {
     if (ids.length > MAX_SQUAD) fail(400, `A squad can have at most ${MAX_SQUAD} players.`);
     const ph = ids.map(() => '?').join(',');
     const [{ results: found }, counts, bans, { results: other }, { results: before }] = await Promise.all([
-      env.DB.prepare(`SELECT id, name, designation, member_doc, member_until FROM players WHERE id IN (${ph})`).bind(...ids).all(),
+      env.DB.prepare(`SELECT id, name, designation, member_doc, member_until, verified_until, verify_asked_at, former_at FROM players WHERE id IN (${ph})`).bind(...ids).all(),
       playedCounts(env, s, b.id),
       playerBans(env, b.date),
       env.DB.prepare(`SELECT sp.player_id FROM squad_players sp JOIN bookings o ON o.id = sp.booking_id WHERE o.date = ? AND o.start_time = ? AND o.id != ?`).bind(b.date, b.start_time, b.id).all(),
@@ -1901,7 +2119,14 @@ async function api(request, env, url, ctx = {}) {
     ]);
     if (found.length !== ids.length) fail(400, 'Some of these players are no longer registered. Please refresh and try again.');
     const name = Object.fromEntries(found.map((p) => [p.id, p.name]));
+    // Players being added (not those already in this squad): former players must be brought back first, and
+    // players asked to confirm their profile must have done so (admins may still add them).
+    const inSquad = new Set(before.map((p) => p.id));
+    const gone = found.filter((p) => p.former_at && !inSquad.has(p.id)).map((p) => p.name);
+    if (gone.length) fail(400, `${gone.join(', ')} ${gone.length === 1 ? 'is a former player' : 'are former players'} (no match in 6 months). Register them again with the same email to bring them back.`);
     if (!isStaff(me)) {
+      const unconfirmed = found.filter((p) => !inSquad.has(p.id) && needsVerify(p, b.date)).map((p) => p.name);
+      if (unconfirmed.length) fail(400, `${unconfirmed.join(', ')} must confirm ${unconfirmed.length === 1 ? 'their profile' : 'their profiles'} before ${unconfirmed.length === 1 ? 'they can' : 'they can'} be added: search for them in the squad picker and tap their name to update it.`);
       const lapsed = found.filter((p) => !memberOk(p, b.date)).map((p) => p.name);
       if (lapsed.length) fail(400, `The Gymkhana membership of ${lapsed.join(', ')} (RA / Postdoc etc.) needs updating before ${lapsed.length === 1 ? 'they can' : 'they can'} play: search for them in the squad picker and tap their name to upload it.`);
     }
@@ -1990,7 +2215,7 @@ async function api(request, env, url, ctx = {}) {
         ORDER BY b.date DESC, b.start_time DESC LIMIT 1`).bind(b.captain_id, b.team, b.date, b.start_time).first();
       if (!prev) continue;
       const [{ results: list }, counts, bans] = await Promise.all([
-        env.DB.prepare(`SELECT p.id, p.name, p.department, p.designation, p.member_doc, p.member_until FROM squad_players sp JOIN players p ON p.id = sp.player_id
+        env.DB.prepare(`SELECT p.id, p.name, p.department, p.designation, p.member_doc, p.member_until, p.verified_until, p.verify_asked_at, p.former_at FROM squad_players sp JOIN players p ON p.id = sp.player_id
           WHERE sp.booking_id = ? ORDER BY sp.pos`).bind(prev.id).all(),
         playedCounts(env, s, b.id),
         playerBans(env, b.date),
@@ -2001,9 +2226,11 @@ async function api(request, env, url, ctx = {}) {
         date: prev.date, start: prev.start_time, opponent: prev.opponent || null,
         players: list.map((p) => {
           let why = '';
-          if (other.has(p.id)) why = 'playing for the other team in this match';
+          if (p.former_at) why = 'a former player (no match in 6 months)';
+          else if (other.has(p.id)) why = 'playing for the other team in this match';
           else if (bans[p.id]) why = `banned${bans[p.id].until ? ` until ${nice(bans[p.id].until)}` : ''}`;
           else if (limitApplies && (counts[p.id] || 0) >= s.player_limit) why = `already in ${counts[p.id]} ${counts[p.id] === 1 ? 'match' : 'matches'} this cycle (limit ${s.player_limit})`;
+          else if (needsVerify(p, b.date)) why = 'profile needs to be confirmed by the player: search for them and tap their name to update it';
           else if (!memberOk(p, b.date)) why = 'Gymkhana membership needs updating: search for them and tap their name to update it';
           return { id: p.id, name: p.name, department: p.department, available: !why, why };
         }),
@@ -2082,8 +2309,32 @@ async function api(request, env, url, ctx = {}) {
       `SELECT u.id, u.role, u.team, u.phone, u.name, u.email, u.created_at, u.player_id,
          (SELECT reason FROM bans WHERE user_id = u.id AND (until IS NULL OR until >= ?) ORDER BY id DESC LIMIT 1) AS ban_reason,
          (SELECT until FROM bans WHERE user_id = u.id AND (until IS NULL OR until >= ?) ORDER BY id DESC LIMIT 1) AS ban_until
-       FROM users u WHERE u.role IN (${roles.map(() => '?').join(',')}) ORDER BY u.role, u.team COLLATE NOCASE, u.name COLLATE NOCASE, u.email`).bind(now.date, now.date, ...roles).all();
+       FROM users u WHERE u.former_at IS NULL AND u.role IN (${roles.map(() => '?').join(',')}) ORDER BY u.role, u.team COLLATE NOCASE, u.name COLLATE NOCASE, u.email`).bind(now.date, now.date, ...roles).all();
     return json({ users: results });
+  }
+  // Former captains (no booking for 6 months): their logins are switched off. Admins can see them and bring them back;
+  // a former captain who signs up again is brought back too.
+  if (path === '/api/users/former' && method === 'GET') {
+    needStaff();
+    const { results } = await env.DB.prepare(`SELECT u.id, u.team, u.name, u.email, u.phone, u.created_at, u.former_at, u.player_id,
+        (SELECT MAX(b.date) FROM bookings b WHERE b.captain_id = u.id) AS last_match,
+        (SELECT MAX(h.at) FROM booking_history h WHERE h.captain_id = u.id AND h.action IN ('Booked', 'Added by admin')) AS last_booked
+      FROM users u WHERE u.role = 'captain' AND u.former_at IS NOT NULL ORDER BY u.former_at DESC, u.team COLLATE NOCASE LIMIT 1000`).all();
+    return json({ users: results });
+  }
+  if ((m = path.match(/^\/api\/users\/(\d+)\/restore$/)) && method === 'POST') {
+    needStaff();
+    const u = await env.DB.prepare(`SELECT id, team, name, former_at FROM users WHERE id = ? AND role = 'captain'`).bind(Number(m[1])).first() || fail(404, 'That captain no longer exists.');
+    if (!u.former_at) return json({ ok: true });
+    const taken = await env.DB.prepare(`SELECT name FROM users WHERE role = 'captain' AND former_at IS NULL AND lower(team) = lower(?) AND id != ?`).bind(u.team || '', u.id).first();
+    if (taken) fail(409, `Another captain${taken.name ? ` (${taken.name})` : ''} now uses the team name ${u.team}. This captain can sign up again with a new team name instead.`);
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET former_at = NULL, active_since = ? WHERE id = ?').bind(Date.now(), u.id),
+      env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(u.id, Date.now(), me.id, whoName(me), me.role, 'Brought back from former captains', '[]'),
+    ]);
+    await act(env, me, 'Brought back captain', `${u.team || 'Team'}${u.name ? ` (${u.name})` : ''}`);
+    return json({ ok: true });
   }
   // Adding an admin: just their IISc email. They add their name and mobile the first time they log in.
   // Captains are not added here: they sign up themselves from the login page.
@@ -2093,6 +2344,7 @@ async function api(request, env, url, ctx = {}) {
     if (body.role !== 'admin') fail(400, 'Captains sign up themselves from the login page with their IISc email.');
     if (me.role !== 'ceo') fail(403, 'Only the main admin can add admins.');
     const mail = email(body.email);
+    if (/alumni/i.test(mail)) fail(400, ALUMNI_MSG);
     if (!isIiscEmail(mail)) fail(400, 'Please enter an IISc email (ending in iisc.ac.in).');
     const { admin, ceo } = await loginsFor(mail);
     if (admin || ceo) fail(409, `${mail} is already an admin.`);
@@ -2119,7 +2371,7 @@ async function api(request, env, url, ctx = {}) {
       if (target.role !== 'captain' || body.team === undefined) fail(400, 'Nothing to change.');
       const team = text(body.team, 60, 'the team name');
       if (team === target.team) return json({ ok: true });
-      const taken = await env.DB.prepare(`SELECT id FROM users WHERE role = 'captain' AND lower(team) = lower(?) AND id != ?`).bind(team, target.id).first();
+      const taken = await env.DB.prepare(`SELECT id FROM users WHERE role = 'captain' AND former_at IS NULL AND lower(team) = lower(?) AND id != ?`).bind(team, target.id).first();
       if (taken) fail(409, `Another captain already has the team name ${team}.`);
       await env.DB.batch([
         env.DB.prepare('UPDATE users SET team = ? WHERE id = ?').bind(team, target.id),
@@ -2292,5 +2544,6 @@ export default {
   // Every 15 minutes (see wrangler.jsonc): squad reminders.
   async scheduled(event, env, ctx) {
     ctx.waitUntil(sendReminders(env).catch((e) => console.error('reminders failed', e)));
+    ctx.waitUntil(ensureDatabase(env).then(() => dailyJobs(env, istNow())).catch((e) => console.error('daily jobs failed', e)));
   },
 };

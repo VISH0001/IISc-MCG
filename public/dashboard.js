@@ -376,11 +376,13 @@
           <span class="sub" style="display:block"><a href="mailto:${esc(p.email)}">${esc(p.email)}</a> · <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
           <span class="sub" style="display:block">${esc(MCG.designationName(p) || 'Designation not set')}${staff && p.id_number ? ` · ${p.id_type === 'sr' ? 'SR No.' : 'Membership No.'}: ${esc(p.id_number)}` : ''}</span>
           ${p.designation === 'ra' && (staff || !p.member_ok) ? `<span class="sub" style="display:block">Gymkhana membership: ${p.member_ok ? `valid until ${esc(MCG.shortDay(p.member_until))}` : `<b style="display:inline;font-size:inherit;color:var(--red)">${p.member_doc ? `ended ${esc(MCG.shortDay(p.member_until))}, needs updating` : 'needs updating'}</b>`}${staff && p.member_doc ? ` · <a href="/api/players/${p.id}/membership" target="_blank" rel="noopener">View PDF</a>` : ''}</span>` : ''}
+          ${p.needs_verify ? `<span class="sub" style="display:block"><b style="display:inline;font-size:inherit;color:var(--red)">Profile needs to be confirmed by the player</b> before they can be added to a squad</span>`
+            : staff && (p.designation === 'student' || p.designation === 'ra') ? `<span class="sub" style="display:block">Profile: ${p.verified_until ? `confirmed by the player, until ${esc(MCG.shortDay(p.verified_until))}` : 'not confirmed by the player yet'}</span>` : ''}
           ${staff ? `<span class="sub" style="display:block">Added by ${esc(p.added_by || 'unknown')}${p.added_role ? ` (${esc(ROLE[p.added_role] || p.added_role)})` : ''}${p.created_at ? `, ${esc(stamp(p.created_at))}` : ''}${p.edits ? ` · edited ${p.edits} ${p.edits === 1 ? 'time' : 'times'}` : ''}</span>` : ''}
           <span class="sub" style="display:block">Matches this cycle: <b style="display:inline;font-size:inherit">${p.played}</b></span>
           ${p.ban ? `<span class="sub ban-line">${esc(banLine(p.ban))}</span>` : ''}</div>
-          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button>${p.designation === 'ra' ? '<button class="btn small" type="button" data-act="p-member">Update membership</button>' : ''}<button class="btn small" type="button" data-act="p-hist">History</button><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
-          <div class="p-form" style="flex:1 1 100%" hidden></div>` : `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button>${p.designation === 'ra' ? '<button class="btn small" type="button" data-act="p-member">Update membership</button>' : ''}</div><div class="p-form" style="flex:1 1 100%" hidden></div>`}</li>`).join('')
+          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button>${p.needs_verify ? '<button class="btn small primary" type="button" data-act="p-verify">Update profile</button>' : ''}${p.designation === 'ra' ? '<button class="btn small" type="button" data-act="p-member">Update membership</button>' : ''}<button class="btn small" type="button" data-act="p-hist">History</button><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
+          <div class="p-form" style="flex:1 1 100%" hidden></div>` : `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button>${p.needs_verify ? '<button class="btn small primary" type="button" data-act="p-verify">Update profile</button>' : ''}${p.designation === 'ra' ? '<button class="btn small" type="button" data-act="p-member">Update membership</button>' : ''}</div><div class="p-form" style="flex:1 1 100%" hidden></div>`}</li>`).join('')
         || `<li class="empty-note">${players.list.length ? 'No player matches your search.' : 'No players registered yet.'}</li>`;
       if (list.length > 300) panel.querySelector('[data-shown]').textContent += ' (showing the first 300: search to narrow down)';
     },
@@ -434,6 +436,13 @@
           } catch (x) { box.innerHTML = `<p class="notice bad">${esc(x.message)}</p>`; }
           return;
         }
+        if (act === 'p-verify') {
+          const box = item.querySelector('.p-form');
+          if (!box.hidden && box.dataset.kind === act) { box.hidden = true; return; }
+          box.dataset.kind = act; box.hidden = false;
+          try { box.innerHTML = await MCG.verifyForm(p); } catch (x) { box.innerHTML = `<p class="notice bad">${esc(x.message)}</p>`; }
+          return;
+        }
         if (act === 'p-member') {
           const box = item.querySelector('.p-form');
           if (!box.hidden && box.dataset.kind === act) { box.hidden = true; return; }
@@ -454,7 +463,8 @@
       panel.onsubmit = (e) => {
         e.preventDefault();
         const form = e.target, btn = form.querySelector('button[type="submit"]'), kind = form.dataset.form;
-        if (kind === 'register') return run(btn, async () => { await MCG.submitRegister(form); refresh(); });
+        if (kind === 'register') return run(btn, async () => { if (await MCG.submitRegister(form)) refresh(); });
+        if (kind === 'verify') return run(btn, async () => { if (await MCG.submitVerify(form)) refresh(); });
         if (kind === 'p-edit') return run(btn, async () => { await api(`/api/players/${form.dataset.id}`, { method: 'PUT', body: await MCG.readPlayer(form) }); toast('Player saved'); refresh(); });
         if (kind === 'member') return run(btn, async () => { await MCG.submitMember(form); refresh(); });
         if (kind === 'ban') return submitBan(form, btn);
@@ -888,6 +898,76 @@
     },
   };
 
+  // ---------- staff: former players and former captains ----------
+  // Each day, players with no match and captains with no booking in the last 6 months are moved here.
+  let formerQ = '';
+  const formerp = {
+    async load() {
+      formerp.list = (await api('/api/players/former')).players;
+      return `<h2>Former players</h2>
+        <p class="hint">Players with no match in the last 6 months are moved here, so captains no longer see them. Tap <b>Bring back</b> to make a player active again, or a captain can register them again with the same email (the player confirms with a code).</p>
+        <div class="toolbar"><label class="f grow">Search by name or department<input type="search" data-q value="${esc(formerQ)}" placeholder="Type to filter" autocomplete="off"></label></div>
+        <p class="hint" data-shown></p>
+        <ul class="list" data-players></ul>`;
+    },
+    draw() {
+      const q = formerQ.trim().toLowerCase();
+      const list = formerp.list.filter((p) => !q || `${p.name} ${p.department}`.toLowerCase().includes(q));
+      panel.querySelector('[data-shown]').textContent = `${list.length} of ${formerp.list.length} former players`;
+      panel.querySelector('[data-players]').innerHTML = list.slice(0, 300).map((p) => `<li class="item" data-pid="${p.id}"><div class="main">
+          <b>${esc(p.name)}</b> <span class="sub">${esc(p.department)}</span>
+          <span class="sub" style="display:block"><a href="mailto:${esc(p.email)}">${esc(p.email)}</a> · <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
+          <span class="sub" style="display:block">${esc(MCG.designationName(p) || 'Designation not set')}${p.id_type === 'sr' && p.id_number ? ` · SR No.: ${esc(p.id_number)}` : ''}</span>
+          <span class="sub" style="display:block">${p.last_match ? `Last match ${esc(MCG.shortDay(p.last_match))} (${p.matches} in all)` : 'Never in a squad'} · moved here ${esc(stamp(p.former_at))}</span></div>
+          <div class="acts"><button class="btn small primary" type="button" data-act="back">Bring back</button><button class="btn small" type="button" data-act="p-hist">History</button></div>
+          <div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('')
+        || `<li class="empty-note">${formerp.list.length ? 'No former player matches your search.' : 'No former players.'}</li>`;
+    },
+    bind() {
+      formerp.draw();
+      panel.oninput = (e) => { if (e.target.matches('[data-q]')) { formerQ = e.target.value; formerp.draw(); } };
+      panel.onclick = async (e) => {
+        const b = e.target.closest('[data-act]');
+        if (!b) return;
+        const item = b.closest('[data-pid]'), p = item && formerp.list.find((x) => String(x.id) === item.dataset.pid);
+        if (b.dataset.act === 'back') return run(b, async () => { await api(`/api/players/${p.id}/restore`, { method: 'POST' }); toast(`${p.name} is back in the player list`); refresh(); });
+        if (b.dataset.act === 'p-hist') {
+          const box = item.querySelector('.p-form');
+          if (!box.hidden) { box.hidden = true; return; }
+          box.hidden = false; box.innerHTML = '<p class="hint">Loading…</p>';
+          try {
+            const r = await api(`/api/players/${p.id}/history`);
+            box.innerHTML = `<div class="card"><h3 style="margin:0 0 8px">History of ${esc(p.name)}</h3><ul class="list log">${r.entries.map((h) => `<li class="log-row">
+              <time>${esc(stamp(h.at))}</time><span><b>${esc(h.who || 'unknown')}</b>${h.role ? ` <span class="role-tag">${esc(ROLE[h.role] || h.role)}</span>` : ''}</span>
+              <span class="what"><b>${esc(h.action)}</b>${h.changes.map((c) => `<br>${esc(c.field)}: ${esc(c.from || '(empty)')} → ${esc(c.to || '(empty)')}`).join('')}</span></li>`).join('')}</ul></div>`;
+          } catch (x) { box.innerHTML = `<p class="notice bad">${esc(x.message)}</p>`; }
+        }
+      };
+    },
+  };
+  const formerc = {
+    async load() {
+      const { users } = await api('/api/users/former');
+      const items = users.map((c) => `<li class="item"><div class="main"><b>${esc(c.team || '(no team name)')}</b>
+        <span class="sub" style="display:block">${contact(c)}</span>
+        <span class="sub" style="display:block">${c.last_match ? `Last match ${esc(MCG.shortDay(c.last_match))}` : 'No matches booked'} · moved here ${esc(stamp(c.former_at))}</span></div>
+        <div class="acts">
+          <button class="btn small primary" data-act="back" data-id="${c.id}" data-name="${esc(c.team || c.name || '')}" type="button">Bring back</button>
+          <button class="btn small" data-act="hist" data-id="${c.id}" type="button">History</button>
+        </div><div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('');
+      return `<h2>Former captains</h2><p class="hint">Captains who have not booked a match in the last 6 months are moved here and can no longer log in as captains. Their bookings and player record are kept. Tap <b>Bring back</b> to let them log in again, or they can sign up again with their email.</p>
+        <h3>Former captains (${users.length})</h3>
+        ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">No former captains.</p>'}`;
+    },
+    bind() {
+      panel.onclick = (e) => {
+        const b = e.target.closest('[data-act="back"]');
+        if (b) return run(b, async () => { await api(`/api/users/${b.dataset.id}/restore`, { method: 'POST' }); toast(`${b.dataset.name || 'The captain'} is back and can log in again`); refresh(); });
+        usersClick(e);
+      };
+    },
+  };
+
   // Shared buttons on the captain and admin lists.
   function usersClick(e) {
     const btn = e.target.closest('[data-act]');
@@ -1005,6 +1085,7 @@
       panel.onsubmit = (e) => {
         e.preventDefault();
         const f = fields(e.target), mail = (f.email || '').trim().toLowerCase();
+        if (/alumni/.test(mail)) return toast(MCG.ALUMNI, true);
         if (!/^[^\s@]+@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(mail)) return toast('Please enter an IISc email (ending in iisc.ac.in).', true);
         run(e.target.querySelector('button'), async () => { await api('/api/users', { method: 'POST', body: { role: 'admin', email: mail } }); toast(`${mail} added as an admin`); refresh(); });
       };
@@ -1075,7 +1156,7 @@
     },
   };
 
-  const VIEWS = { book, mine, account, players, bookings, history, squads, slots, window: bookingWindow, captains, bans, admins, activity };
+  const VIEWS = { book, mine, account, players, formerp, bookings, history, squads, slots, window: bookingWindow, captains, formerc, bans, admins, activity };
 
   function drawWho() { $('who').innerHTML = `${esc(me.name || me.email || '')}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`; }
   let confirmed = false;

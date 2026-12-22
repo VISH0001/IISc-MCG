@@ -32,7 +32,7 @@ const MCG = (() => {
     try { data = await res.json(); } catch { /* not JSON */ }
     // Logged in, but name, email and mobile are not confirmed for this login yet: the dashboard asks for them.
     if (res.status === 428 && location.pathname !== '/dashboard') { location.href = '/dashboard'; await new Promise(() => {}); }
-    if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Please try again.'), { status: res.status });
+    if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Please try again.'), { status: res.status, data });
     return data;
   }
 
@@ -40,8 +40,8 @@ const MCG = (() => {
   // Dashboard sections for each role, used by the dashboard tabs and the header menu.
   const TABS = {
     captain: [['book', 'Book a slot'], ['mine', 'My bookings'], ['players', 'Players'], ['account', 'Account']],
-    admin: [['bookings', 'Bookings'], ['history', 'Booking history'], ['squads', 'Squads'], ['players', 'Players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['bans', 'Bans'], ['activity', 'Activity log'], ['account', 'Account']],
-    ceo: [['bookings', 'Bookings'], ['history', 'Booking history'], ['squads', 'Squads'], ['players', 'Players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['activity', 'Activity log'], ['account', 'Account']],
+    admin: [['bookings', 'Bookings'], ['history', 'Booking history'], ['squads', 'Squads'], ['players', 'Players'], ['formerp', 'Former players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['formerc', 'Former captains'], ['bans', 'Bans'], ['activity', 'Activity log'], ['account', 'Account']],
+    ceo: [['bookings', 'Bookings'], ['history', 'Booking history'], ['squads', 'Squads'], ['players', 'Players'], ['formerp', 'Former players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['formerc', 'Former captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['activity', 'Activity log'], ['account', 'Account']],
   };
 
   // Header menu. Once logged in, it lists your dashboard sections directly, then Log out.

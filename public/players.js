@@ -19,7 +19,8 @@
   // RA / Postdoc etc.: the Gymkhana membership as a PDF, and the date it ends (instead of a number).
   const MEMBER_MAX = 4 * 1024 * 1024;
   const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
-  const memberFields = (p = {}) => `${p.member_doc && p.member_until ? `<p class="hint" style="margin:0">A membership PDF is saved, valid until <b>${esc(shortDay(p.member_until))}</b>${p.member_until < today() ? ' (ended)' : ''}. Upload a new one when the membership is renewed.</p>` : ''}
+  const memberFields = (p = {}, ok = false) => `${p.member_doc && p.member_until ? `<p class="hint" style="margin:0">A membership PDF is saved, valid until <b>${esc(shortDay(p.member_until))}</b>${p.member_until < today() ? ' (ended)' : ''}. Upload a new one when the membership is renewed.</p>`
+      : ok ? '<p class="hint" style="margin:0">The saved Gymkhana membership is fine. Upload a new one only if it has been renewed.</p>' : ''}
       <label class="f">Gymkhana membership (PDF)<input name="member_file" type="file" accept="application/pdf,.pdf"></label>
       <label class="f">Membership valid until<input name="member_until" type="date" min="${today()}" value="${esc(p.member_until && p.member_until >= today() ? p.member_until : '')}"></label>`;
   // The chosen PDF as a data URL, checked first.
@@ -36,18 +37,20 @@
     if (until && until < today()) throw new Error('That membership has already ended. Please upload the renewed membership.');
     return { ...(file ? { member_pdf: await readPdf(file) } : {}), ...(until ? { member_until: until } : {}) };
   }
+  const ALUMNI = 'Alumni email addresses cannot be used. Please use a current IISc email address.';
   const designationName = (p) => (DESIGNATIONS.find(([k]) => k === p.designation) || [])[1] || (p.id_type === 'na' ? 'Faculty / Officer' : '');
 
   // The fields of the "Register a player" form. p holds the values when an admin edits a player.
-  function playerFields(depts, p = {}) {
-    const d = p.designation || '', num = NUMBER[d];
+  // memberOk: the saved membership is fine (for a captain, who is not shown its dates).
+  function playerFields(depts, p = {}, memberOk = false) {
+    const d = p.designation || '', num = NUMBER[d], saved = memberOk || (p.member_doc && p.member_until && p.member_until >= today());
     return `<fieldset class="idset"><legend>Designation</legend>
         <div class="checks desig">${DESIGNATIONS.map(([v, l]) => `<label><input type="radio" name="designation" value="${v}"${v === d ? ' checked' : ''} required>${esc(l)}</label>`).join('')}</div>
         <div data-idnum${num ? '' : ' hidden'}>
           <label class="f"><span data-idlabel>${esc(num ? num.label : '')}</span>
             <input name="id_number" autocomplete="off" maxlength="${num ? num.max : 20}" inputmode="${num ? num.mode : 'text'}" value="${esc(num ? p.id_number || '' : '')}"></label>
         </div>
-        <div class="stack-gap member-box" data-member data-saved="${p.member_doc && p.member_until && p.member_until >= today() ? 1 : 0}"${d === 'ra' ? '' : ' hidden'}>${memberFields(p)}</div>
+        <div class="stack-gap member-box" data-member data-saved="${saved ? 1 : 0}"${d === 'ra' ? '' : ' hidden'}>${memberFields(p, memberOk)}</div>
       </fieldset>
       <div class="grid-form">
         <label class="f">Name<input name="name" maxlength="60" autocomplete="off" value="${esc(p.name || '')}" required></label>
@@ -82,6 +85,7 @@
     if (f.designation === 'student' && !/^\d{5}$/.test(n)) throw new Error('Please enter the last 5 digits of the SR No.');
     if (!f.name || !f.name.trim()) throw new Error("Please enter the player's name.");
     if (!f.department) throw new Error('Please choose the department.');
+    if (/alumni/.test(email)) throw new Error(ALUMNI);
     if (!/^[^\s@]+@([a-z0-9-]+\.)*iisc\.ac\.in$/.test(email)) throw new Error('Please enter an IISc email address (ending in @iisc.ac.in).');
     const out = { name: f.name, department: f.department, email, phone: f.phone, designation: f.designation, id_number: NUMBER[f.designation] ? n : '' };
     if (f.designation === 'ra') Object.assign(out, await readMember(form, form.querySelector('[data-member]')?.dataset.saved !== '1'));
@@ -107,16 +111,85 @@
     const depts = await departments(true);
     return `<form class="card stack-gap reg-form" data-form="register" novalidate>
       <h3 style="margin:0">Register a player</h3>
-      <p class="hint" style="margin:0">Check the name search first: each player is registered once, then any captain can pick them.</p>
+      <p class="hint" style="margin:0">Check the name search first: each player is registered once, then any captain can pick them. Students and RA / Postdoc etc. get a code by email to confirm their details.</p>
       ${playerFields(depts)}
       <div class="team-tools"><button class="btn primary" type="submit">${esc(submitLabel)}</button><button class="btn" type="button" data-act="reg-close">Close</button></div>
     </form>`;
   }
-  // Sends a filled-in registration form. Returns the new player {id, name, department}.
+
+  // Players confirm their own details: the first send of a player form emails them a 6-digit code (with the details),
+  // and the form then asks for the code. The details are locked meanwhile; "Change the details" unlocks them.
+  // Returns the server's answer once done, or null while waiting for the code.
+  function lockForm(form, locked) {
+    for (const el of form.querySelectorAll('input, select, textarea')) if (el.name !== 'code') el.disabled = locked;
+  }
+  function codeStep(form, sentTo) {
+    form.querySelector('[data-code-step]')?.remove();
+    const tools = form.querySelector('.team-tools') || form.querySelector('button[type="submit"]');
+    tools.insertAdjacentHTML('beforebegin', `<div class="stack-gap code-step" data-code-step>
+      <p class="notice wait" style="margin:0">We emailed a 6-digit code to <b>${esc(sentTo)}</b>, with the details above. Ask the player to check them and share the code with you. It works for 5 minutes.</p>
+      <label class="f">Code from the player<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 digits"></label>
+      <p class="hint" style="margin:0"><button class="linkish" type="button" data-code="resend">Send a new code</button> · <button class="linkish" type="button" data-code="edit">Change the details</button></p>
+    </div>`);
+    const btn = form.querySelector('button[type="submit"]');
+    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+    btn.textContent = 'Confirm with the code';
+    form.querySelector('input[name="code"]').focus();
+  }
+  async function sendCoded(form, url, extra = {}) {
+    if (!form.dataset.codeBound) {
+      form.dataset.codeBound = '1';
+      form.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-code]');
+        if (!b) return;
+        e.stopPropagation();
+        if (b.dataset.code === 'edit') {
+          form.querySelector('[data-code-step]')?.remove(); form._body = null; lockForm(form, false);
+          const btn = form.querySelector('button[type="submit"]'); btn.textContent = btn.dataset.label || btn.textContent;
+          return;
+        }
+        b.disabled = true;
+        try {
+          const r = await api(url, { method: 'POST', body: form._body });
+          toast(r.again ? 'A code was sent a moment ago. Ask the player to check their email, including spam.' : `New code sent to ${r.sent_to}`);
+        } catch (x) { toast(x.message, true); } finally { b.disabled = false; }
+      });
+    }
+    if (form._body && form.querySelector('[data-code-step]')) {
+      const code = form.querySelector('input[name="code"]').value.replace(/\s/g, '');
+      if (!/^\d{6}$/.test(code)) throw new Error('Please enter the 6-digit code the player received.');
+      return api(url, { method: 'POST', body: { ...form._body, code } });
+    }
+    const body = { ...(await readPlayer(form)), ...extra };
+    const r = await api(url, { method: 'POST', body });
+    if (!r.code_sent) return r;
+    form._body = body; lockForm(form, true); codeStep(form, r.sent_to);
+    toast(`Code sent to ${r.sent_to}`);
+    return null;
+  }
+  // Sends a filled-in registration form. Returns the new player {id, name, department}, or null while the code is awaited.
   async function submitRegister(form) {
-    const body = await readPlayer(form);
-    const r = await api('/api/players', { method: 'POST', body });
-    toast(`${r.player.name} is registered`);
+    const r = await sendCoded(form, '/api/players');
+    if (!r) return null;
+    toast(r.brought_back ? `${r.player.name} is back as a player` : `${r.player.name} is registered`);
+    return r.player;
+  }
+  // "Update profile": a player asked to confirm their profile (picked at random, or 6 months since the last time).
+  // The captain or admin checks the details (captains type the SR No., which they are not shown), the player gets a
+  // code. forDate: the match it is for (an RA's membership must be valid then).
+  async function verifyForm(p, forDate, submitLabel = 'Send the code') {
+    const depts = await departments();
+    return `<form class="card stack-gap reg-form" data-form="verify" data-pid="${p.id}" novalidate>
+      <h3 style="margin:0">Update ${esc(p.name)}'s profile</h3>
+      <p class="hint" style="margin:0">${esc(p.name)} needs to confirm their details before they can be added to a squad. Check the details below with the player and correct anything that has changed${p.designation === 'student' && !p.id_number ? ', and type their SR No. (last 5 digits)' : ''}. The player then gets a code by email to confirm them.</p>
+      ${playerFields(depts, p, !!p.member_ok)}
+      <div class="team-tools"><button class="btn primary" type="submit">${esc(submitLabel)}</button><button class="btn" type="button" data-act="reg-close">Close</button></div>
+    </form>`;
+  }
+  async function submitVerify(form, forDate) {
+    const r = await sendCoded(form, `/api/players/${form.dataset.pid}/verify`, forDate ? { for_date: forDate } : {});
+    if (!r) return null;
+    toast(`${r.player.name}'s profile is confirmed`);
     return r.player;
   }
 
@@ -189,8 +262,14 @@
       $('[data-count]').className = 'squad-count ' + (n >= min && n <= max ? 'ok' : 'due');
       $('[data-act="save"]').disabled = n < min || n > max;
     };
-    let updating = null; // the player whose membership is being updated
-    const pick = (p) => {
+    let updating = null; // the player whose membership or profile is being updated
+    const pick = async (p) => {
+      if (p.fix === 'verify') {
+        updating = p;
+        try { $('[data-reg]').innerHTML = await verifyForm(p, date); } catch (x) { toast(x.message, true); return; }
+        $('[data-reg]').scrollIntoView({ block: 'nearest' });
+        return;
+      }
       if (p.needs_member) {
         updating = p;
         $('[data-reg]').innerHTML = memberForm(p, date, 'Save and add to squad');
@@ -204,7 +283,7 @@
     const search = attachSearch($('[data-q]'), $('[data-sugg]'), {
       booking: bookingId, onPick: pick,
       decorate: (p) => chosen.some((c) => c.id === p.id) ? { disabled: true, note: 'Already chosen' }
-        : p.needs_member ? { disabled: false, note: `${p.why} · tap to update it` }
+        : p.fix ? { disabled: false, note: `${p.why} · tap to update it` }
         : !p.available ? { disabled: true, note: p.why }
         : { disabled: false, note: `${p.played} of ${limit} ${limit === 1 ? 'match' : 'matches'} this cycle` },
     });
@@ -234,10 +313,18 @@
       try {
         if (form.dataset.form === 'member') {
           await submitMember(form, date);
-          const p = { ...updating, needs_member: false }; updating = null;
+          const p = { ...updating, needs_member: false, fix: '' }; updating = null;
           $('[data-reg]').innerHTML = ''; search.clear(); pick(p); return;
         }
-        const p = await submitRegister(form); $('[data-reg]').innerHTML = ''; search.clear(); pick(p);
+        if (form.dataset.form === 'verify') {
+          const done = await submitVerify(form, date);
+          if (!done) return;
+          const p = { ...updating, ...done, needs_member: false, fix: '' }; updating = null;
+          $('[data-reg]').innerHTML = ''; search.clear(); pick(p); return;
+        }
+        const p = await submitRegister(form);
+        if (!p) return;
+        $('[data-reg]').innerHTML = ''; search.clear(); pick(p);
       }
       catch (x) { toast(x.message, true); }
       finally { if (btn.isConnected) btn.disabled = false; }
@@ -247,5 +334,5 @@
     $('[data-q]').focus();
   }
 
-  Object.assign(MCG, { departments, playerFields, designationChanged, designationName, readPlayer, registerForm, submitRegister, attachSearch, squadPicker, banLine, shortDay, memberForm, submitMember });
+  Object.assign(MCG, { departments, playerFields, designationChanged, designationName, readPlayer, registerForm, submitRegister, verifyForm, submitVerify, attachSearch, squadPicker, banLine, shortDay, memberForm, submitMember, ALUMNI });
 }

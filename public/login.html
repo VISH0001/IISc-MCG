@@ -99,6 +99,7 @@
     $('modeLink').addEventListener('click', () => { signup = !signup; drawIntent(); history.replaceState(null, '', signup ? '#signup' : '#'); $('email').focus(); });
     $('email').addEventListener('input', () => { if (mode !== 'start') setMode('start'); });
     const start = async () => {
+      if (/alumni/i.test($('email').value)) throw new Error('Alumni email addresses cannot be used. Please use a current IISc email address.');
       const r = await api('/api/auth/start', { method: 'POST', body: { email: $('email').value.trim() } });
       setMode(r.mode, r);
     };
