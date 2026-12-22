@@ -145,6 +145,9 @@ const NEW_COLUMNS = [
   // active_since: when brought back (the 6 months count from then).
   ['players', 'verified_until', 'TEXT'], ['players', 'verify_asked_at', 'INTEGER'], ['players', 'former_at', 'INTEGER'], ['players', 'active_since', 'INTEGER'],
   ['users', 'former_at', 'INTEGER'], ['users', 'active_since', 'INTEGER'],
+  // Visits: a browser's page opens with less than 30 minutes between them are one visit. last_at: its last page open.
+  // Rows from before visits were counted count as one visit each.
+  ['visit_days', 'visits', 'INTEGER NOT NULL DEFAULT 1'], ['visitor_ids', 'last_at', 'INTEGER'],
 ];
 
 // ---------- small helpers ----------
@@ -2538,38 +2541,45 @@ async function api(request, env, url, ctx = {}) {
     const body = await readBody(request, 2000);
     const vid = String(body.vid || '');
     if (!/^[a-f0-9]{32}$/.test(vid)) return new Response(null, { status: 204 });
-    const page = VISIT_PAGES.has(body.page) ? body.page : 'other', d = now.date;
-    const seen = await env.DB.prepare('SELECT views FROM visit_days WHERE date = ? AND vid = ?').bind(d, vid).first();
+    const page = VISIT_PAGES.has(body.page) ? body.page : 'other', d = now.date, at = Date.now();
+    const [seen, known] = (await env.DB.batch([
+      env.DB.prepare('SELECT views FROM visit_days WHERE date = ? AND vid = ?').bind(d, vid),
+      env.DB.prepare('SELECT last_at FROM visitor_ids WHERE vid = ?').bind(vid),
+    ])).map((r) => r.results[0]);
     if (seen && seen.views >= 300) return new Response(null, { status: 204 });
+    // A new visit: a new browser, or 30 minutes or more since its last page open. (A browser seen before last_at
+    // was kept already has one visit counted for today.)
+    const newVisit = !known ? 1 : known.last_at ? (at - known.last_at >= 30 * 60000 ? 1 : 0) : seen ? 0 : 1;
     await env.DB.batch([
-      env.DB.prepare(`INSERT INTO visit_days (date, vid, views, logged_in) VALUES (?, ?, 1, ?)
-          ON CONFLICT (date, vid) DO UPDATE SET views = views + 1, logged_in = MAX(logged_in, excluded.logged_in)`).bind(d, vid, me ? 1 : 0),
-      env.DB.prepare(`INSERT INTO visitor_ids (vid, first_date, last_date) VALUES (?, ?, ?) ON CONFLICT (vid) DO UPDATE SET last_date = excluded.last_date`).bind(vid, d, d),
+      env.DB.prepare(`INSERT INTO visit_days (date, vid, views, logged_in, visits) VALUES (?, ?, 1, ?, ?)
+          ON CONFLICT (date, vid) DO UPDATE SET views = views + 1, logged_in = MAX(logged_in, excluded.logged_in), visits = visits + excluded.visits`).bind(d, vid, me ? 1 : 0, newVisit),
+      env.DB.prepare(`INSERT INTO visitor_ids (vid, first_date, last_date, last_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT (vid) DO UPDATE SET last_date = excluded.last_date, last_at = excluded.last_at`).bind(vid, d, d, at),
       env.DB.prepare(`INSERT INTO visit_pages (date, page, views) VALUES (?, ?, 1) ON CONFLICT (date, page) DO UPDATE SET views = views + 1`).bind(d, page),
     ]);
     return new Response(null, { status: 204 });
   }
-  // The all-time visitor count shown on the public schedule page.
+  // The all-time number of visits shown on the public schedule page.
   if (path === '/api/visitors' && method === 'GET') {
-    const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM visitor_ids').first();
-    return json({ visitors: r.n });
+    const r = await env.DB.prepare('SELECT COALESCE(SUM(visits), 0) AS n FROM visit_days').first();
+    return json({ visits: r.n });
   }
   // Visitor numbers for admins: today, the last 7 and 30 days, all time, each of the last 14 days, and opens per page.
   if (path === '/api/visits' && method === 'GET') {
     needStaff();
     const d = now.date, from7 = addDays(d, -6), from30 = addDays(d, -29), from14 = addDays(d, -13);
-    const span = (from) => env.DB.prepare(`SELECT COUNT(DISTINCT vid) AS visitors, COALESCE(SUM(views), 0) AS views,
+    const span = (from) => env.DB.prepare(`SELECT COUNT(DISTINCT vid) AS visitors, COALESCE(SUM(views), 0) AS views, COALESCE(SUM(visits), 0) AS visits,
         COUNT(DISTINCT CASE WHEN logged_in = 1 THEN vid END) AS logged_in FROM visit_days WHERE date >= ?`).bind(from);
     const [today, d7, d30, all, ids, days, pages] = await env.DB.batch([
       span(d), span(from7), span(from30),
-      env.DB.prepare('SELECT COALESCE(SUM(views), 0) AS views, MIN(date) AS since FROM visit_days'),
+      env.DB.prepare('SELECT COALESCE(SUM(views), 0) AS views, COALESCE(SUM(visits), 0) AS visits, MIN(date) AS since FROM visit_days'),
       env.DB.prepare('SELECT COUNT(*) AS visitors, COUNT(CASE WHEN first_date = ? THEN 1 END) AS new_today FROM visitor_ids').bind(d),
-      env.DB.prepare('SELECT date, COUNT(*) AS visitors, SUM(views) AS views FROM visit_days WHERE date >= ? GROUP BY date ORDER BY date').bind(from14),
+      env.DB.prepare('SELECT date, COUNT(*) AS visitors, SUM(views) AS views, SUM(visits) AS visits FROM visit_days WHERE date >= ? GROUP BY date ORDER BY date').bind(from14),
       env.DB.prepare('SELECT page, SUM(views) AS views FROM visit_pages WHERE date >= ? GROUP BY page ORDER BY views DESC').bind(from30),
     ]);
     const one = (r) => r.results[0];
     return json({ today: { ...one(today), new: one(ids).new_today }, last7: one(d7), last30: one(d30),
-      all: { visitors: one(ids).visitors, views: one(all).views, since: one(all).since }, days: days.results, pages: pages.results });
+      all: { visitors: one(ids).visitors, views: one(all).views, visits: one(all).visits, since: one(all).since }, days: days.results, pages: pages.results });
   }
   if (path === '/api/activity' && method === 'GET') {
     needStaff();

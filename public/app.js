@@ -128,10 +128,10 @@ const VENUE = {
 
   // Draw once both the schedule and the login check are in, so the booking line does not jump.
   Promise.all([load(), MCG.initMenu().then((user) => { state.user = user || null; })]).then(render);
-  // Total visitors since counting began (after this visit is counted, so a first visit includes itself).
+  // Total visits since counting began (after this page open is counted, so a new visit includes itself).
   MCG.visited().then(() => api('/api/visitors')).then((r) => {
-    $('visitCount').textContent = `Total visitors: ${Number(r.visitors).toLocaleString('en-IN')}`;
-    $('visitCount').hidden = !(r.visitors > 0);
+    $('visitCount').textContent = `Total visits: ${Number(r.visits).toLocaleString('en-IN')}`;
+    $('visitCount').hidden = !(r.visits > 0);
   }).catch(() => {});
   // Keep the page fresh if it stays open (every 5 minutes, only while it is on screen).
   setInterval(() => { if (!document.hidden) load(); }, 5 * 60000);
