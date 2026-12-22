@@ -113,6 +113,11 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS member_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL, size INTEGER NOT NULL,
      uploaded_at INTEGER NOT NULL, uploaded_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS member_doc_parts (doc_id INTEGER NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (doc_id, idx))`,
+  // Site visitors. Each browser keeps a random number (no name, email or IP address is stored): one row per browser
+  // per day, with its page opens; visitor_ids keeps when each was first and last seen; visit_pages counts opens per page.
+  `CREATE TABLE IF NOT EXISTS visit_days (date TEXT NOT NULL, vid TEXT NOT NULL, views INTEGER NOT NULL DEFAULT 1, logged_in INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (date, vid))`,
+  `CREATE TABLE IF NOT EXISTS visitor_ids (vid TEXT PRIMARY KEY, first_date TEXT NOT NULL, last_date TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS visit_pages (date TEXT NOT NULL, page TEXT NOT NULL, views INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (date, page))`,
   // Codes emailed to a player to confirm their registration (or a profile update) made by a captain or admin.
   // details_hash: the details shown in that email, so they cannot be changed after the player has confirmed them.
   `CREATE TABLE IF NOT EXISTS player_codes (email TEXT PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, details_hash TEXT NOT NULL,
@@ -263,6 +268,8 @@ const cookieHeader = (value, maxAge) =>
 // inside Gmail or WhatsApp each keep their own login (iPhones never share it), so up to 3 places there; 1 computer.
 // Logging in from one place more logs out the place used least recently.
 const PHONE_PLACES = 3;
+// Pages counted by name in the visitor numbers.
+const VISIT_PAGES = new Set(['schedule', 'match', 'captains', 'rules', 'guide', 'login', 'dashboard']);
 // Codes by email (login codes and player codes): at most one every 2 minutes to the same address.
 const CODE_WAIT = 120000;
 const waitText = (s) => s >= 60 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}` : `${s} seconds`;
@@ -2525,6 +2532,39 @@ async function api(request, env, url, ctx = {}) {
     if (me.role !== 'ceo') fail(403, 'Only the main admin can see this.');
     const { results } = await env.DB.prepare('SELECT id, at, method, path, user, message FROM server_errors ORDER BY id DESC LIMIT 20').all();
     return json({ errors: results });
+  }
+  // A page was opened (sent by every page). Counts are capped per browser per day so one browser cannot inflate them.
+  if (path === '/api/visit' && method === 'POST') {
+    const body = await readBody(request, 2000);
+    const vid = String(body.vid || '');
+    if (!/^[a-f0-9]{32}$/.test(vid)) return new Response(null, { status: 204 });
+    const page = VISIT_PAGES.has(body.page) ? body.page : 'other', d = now.date;
+    const seen = await env.DB.prepare('SELECT views FROM visit_days WHERE date = ? AND vid = ?').bind(d, vid).first();
+    if (seen && seen.views >= 300) return new Response(null, { status: 204 });
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO visit_days (date, vid, views, logged_in) VALUES (?, ?, 1, ?)
+          ON CONFLICT (date, vid) DO UPDATE SET views = views + 1, logged_in = MAX(logged_in, excluded.logged_in)`).bind(d, vid, me ? 1 : 0),
+      env.DB.prepare(`INSERT INTO visitor_ids (vid, first_date, last_date) VALUES (?, ?, ?) ON CONFLICT (vid) DO UPDATE SET last_date = excluded.last_date`).bind(vid, d, d),
+      env.DB.prepare(`INSERT INTO visit_pages (date, page, views) VALUES (?, ?, 1) ON CONFLICT (date, page) DO UPDATE SET views = views + 1`).bind(d, page),
+    ]);
+    return new Response(null, { status: 204 });
+  }
+  // Visitor numbers for admins: today, the last 7 and 30 days, all time, each of the last 14 days, and opens per page.
+  if (path === '/api/visits' && method === 'GET') {
+    needStaff();
+    const d = now.date, from7 = addDays(d, -6), from30 = addDays(d, -29), from14 = addDays(d, -13);
+    const span = (from) => env.DB.prepare(`SELECT COUNT(DISTINCT vid) AS visitors, COALESCE(SUM(views), 0) AS views,
+        COUNT(DISTINCT CASE WHEN logged_in = 1 THEN vid END) AS logged_in FROM visit_days WHERE date >= ?`).bind(from);
+    const [today, d7, d30, all, ids, days, pages] = await env.DB.batch([
+      span(d), span(from7), span(from30),
+      env.DB.prepare('SELECT COALESCE(SUM(views), 0) AS views, MIN(date) AS since FROM visit_days'),
+      env.DB.prepare('SELECT COUNT(*) AS visitors, COUNT(CASE WHEN first_date = ? THEN 1 END) AS new_today FROM visitor_ids').bind(d),
+      env.DB.prepare('SELECT date, COUNT(*) AS visitors, SUM(views) AS views FROM visit_days WHERE date >= ? GROUP BY date ORDER BY date').bind(from14),
+      env.DB.prepare('SELECT page, SUM(views) AS views FROM visit_pages WHERE date >= ? GROUP BY page ORDER BY views DESC').bind(from30),
+    ]);
+    const one = (r) => r.results[0];
+    return json({ today: { ...one(today), new: one(ids).new_today }, last7: one(d7), last30: one(d30),
+      all: { visitors: one(ids).visitors, views: one(all).views, since: one(all).since }, days: days.results, pages: pages.results });
   }
   if (path === '/api/activity' && method === 'GET') {
     needStaff();

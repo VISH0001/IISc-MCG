@@ -391,3 +391,15 @@ input[readonly] { background: var(--soft); color: var(--mute); }
   .steps > li { break-inside: avoid; display: grid; grid-template-columns: 1fr 50mm; column-gap: 8mm; align-items: start; }
   .shot img { max-width: 50mm; box-shadow: none; }
 }
+
+/* Visitors (admins) */
+.vis-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0 18px; }
+.vis-tile { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; }
+.vis-tile b { font-size: 1.9rem; line-height: 1.15; color: var(--field); font-variant-numeric: tabular-nums; }
+.vis-days { list-style: none; padding: 0; margin: 6px 0 18px; }
+.vis-days li { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.vis-day { min-width: 96px; flex: none; white-space: nowrap; color: var(--mute); font-size: .92rem; }
+.vis-page { flex: 1; }
+.vis-bar { flex: 1; height: 10px; border-radius: 5px; background: var(--soft); overflow: hidden; }
+.vis-bar i { display: block; height: 100%; background: var(--field2); border-radius: 5px; }
+.vis-num { flex: none; min-width: 92px; text-align: right; font-variant-numeric: tabular-nums; }

@@ -40,8 +40,8 @@ const MCG = (() => {
   // Dashboard sections for each role, used by the dashboard tabs and the header menu.
   const TABS = {
     captain: [['book', 'Book a slot'], ['mine', 'My bookings'], ['players', 'Players'], ['account', 'Account']],
-    admin: [['bookings', 'Bookings'], ['history', 'Booking history'], ['squads', 'Squads'], ['players', 'Players'], ['formerp', 'Former players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['formerc', 'Former captains'], ['bans', 'Bans'], ['activity', 'Activity log'], ['account', 'Account']],
-    ceo: [['bookings', 'Bookings'], ['history', 'Booking history'], ['squads', 'Squads'], ['players', 'Players'], ['formerp', 'Former players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['formerc', 'Former captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['activity', 'Activity log'], ['account', 'Account']],
+    admin: [['bookings', 'Bookings'], ['history', 'Booking history'], ['squads', 'Squads'], ['players', 'Players'], ['formerp', 'Former players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['formerc', 'Former captains'], ['bans', 'Bans'], ['activity', 'Activity log'], ['visitors', 'Visitors'], ['account', 'Account']],
+    ceo: [['bookings', 'Bookings'], ['history', 'Booking history'], ['squads', 'Squads'], ['players', 'Players'], ['formerp', 'Former players'], ['slots', 'Slots'], ['window', 'Booking cycle'], ['captains', 'Captains'], ['formerc', 'Former captains'], ['bans', 'Bans'], ['admins', 'Admins'], ['activity', 'Activity log'], ['visitors', 'Visitors'], ['account', 'Account']],
   };
 
   // Header menu. Once logged in, it lists your dashboard sections directly, then Log out.
@@ -120,5 +120,18 @@ const MCG = (() => {
     };
     tick(); btn._cool = setInterval(tick, 1000);
   }
+  // Visitor count: each browser keeps a random number (nothing about the person), sent once per page open.
+  (function countVisit() {
+    try {
+      let vid = localStorage.getItem('mcg_vid');
+      if (!/^[a-f0-9]{32}$/.test(vid || '')) {
+        vid = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem('mcg_vid', vid);
+      }
+      const name = location.pathname.replace(/\.html$/, '').replace(/^\/+|\/+$/g, '') || 'index';
+      const page = { index: 'schedule', help: 'guide' }[name] || name;
+      fetch('/api/visit', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', 'x-mcg': '1' }, body: JSON.stringify({ vid, page }) }).catch(() => {});
+    } catch (e) { /* storage blocked: not counted */ }
+  })();
   return { cooldown, initMenu, matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, leftText, TABS };
 })();

@@ -1095,6 +1095,32 @@
 
   // ---------- staff: activity log ----------
   let logWho = 'all';
+  // ---------- staff: how many people open the site ----------
+  const PAGE_NAMES = { schedule: 'Schedule (home page)', match: 'Match pages', captains: "Teams' Captains", rules: 'Rules', guide: 'Guide', login: 'Log in', dashboard: 'Dashboard', other: 'Other' };
+  const visitors = {
+    async load() {
+      const v = await api('/api/visits');
+      const n = (x) => Number(x || 0).toLocaleString('en-IN');
+      const tile = (label, x, extra = '') => `<div class="card vis-tile"><span class="sub">${label}</span><b>${n(x.visitors)}</b><span class="sub">${x.visitors === 1 ? 'visitor' : 'visitors'} · ${n(x.views)} page ${x.views === 1 ? 'open' : 'opens'}${extra}</span></div>`;
+      const top = Math.max(1, ...v.days.map((d) => d.visitors));
+      const byDay = Object.fromEntries(v.days.map((d) => [d.date, d]));
+      const days = Array.from({ length: 14 }, (_, i) => MCG.addDays(MCG.nowIST().date, -i));
+      return `<h2>Visitors</h2>
+        <p class="hint">How many people open the site. A visitor is one browser: someone using a phone and a computer counts as two. Logged in means captains and admins. Nothing about who they are is kept.</p>
+        <div class="vis-grid">
+          ${tile('Today', v.today, `<br>${n(v.today.logged_in)} logged in · ${n(v.today.new)} new`)}
+          ${tile('Last 7 days', v.last7, `<br>${n(v.last7.logged_in)} logged in`)}
+          ${tile('Last 30 days', v.last30, `<br>${n(v.last30.logged_in)} logged in`)}
+          ${tile('All time', v.all, v.all.since ? `<br>since ${esc(MCG.shortDay(v.all.since))}` : '')}
+        </div>
+        <h3>Last 14 days</h3>
+        <ul class="list vis-days">${days.map((d) => { const x = byDay[d] || { visitors: 0, views: 0 }; return `<li><span class="vis-day">${esc(MCG.fmtDay(d))}</span>
+          <span class="vis-bar"><i style="width:${(x.visitors / top) * 100}%"></i></span><span class="vis-num"><b>${n(x.visitors)}</b> <span class="sub">· ${n(x.views)} opens</span></span></li>`; }).join('')}</ul>
+        <h3>Pages opened in the last 30 days</h3>
+        ${v.pages.length ? `<ul class="list vis-days">${v.pages.map((p) => `<li><span class="vis-page">${esc(PAGE_NAMES[p.page] || p.page)}</span><span class="vis-num"><b>${n(p.views)}</b></span></li>`).join('')}</ul>` : '<p class="empty-note">No visits yet.</p>'}`;
+    },
+    bind() { panel.onclick = null; },
+  };
   const activity = {
     async load() {
       const r = await api(`/api/activity?who=${logWho}`);
@@ -1156,7 +1182,7 @@
     },
   };
 
-  const VIEWS = { book, mine, account, players, formerp, bookings, history, squads, slots, window: bookingWindow, captains, formerc, bans, admins, activity };
+  const VIEWS = { book, mine, account, players, formerp, bookings, history, squads, slots, window: bookingWindow, captains, formerc, bans, admins, activity, visitors };
 
   function drawWho() { $('who').innerHTML = `${esc(me.name || me.email || '')}<span class="role">${ROLE[me.role]}</span>${me.team ? ` · ${esc(me.team)}` : ''}`; }
   let confirmed = false;
