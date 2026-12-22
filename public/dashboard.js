@@ -607,7 +607,7 @@
           <span class="sub">${esc(dayTime(b.date, b.start, b.end))} · ${b.squad ? `${b.squad} players so far` : 'no squad yet'}</span>
           <span class="sub" style="display:block">${b.captain ? `Captain ${esc(b.captain)} · ${b.devices ? `<span class="badge ok">Reminders on</span>` : '<span class="badge">Reminders off</span>'}` : 'Added by admin'}</span></div>
           <div class="acts"><a class="btn small" href="${esc(matchUrl(b.date, b.start))}">Match</a></div></li>`).join('');
-      return `<h2>Squads</h2><p class="hint">Upcoming matches where a team has not added at least ${r.min_squad} players yet, soonest first. Captains who turn on reminders get a notification on their phone 24 hours and 3 hours before the match. Nothing for admins to send.</p>
+      return `<h2>Squads</h2><p class="hint">Upcoming matches where a team has not added at least ${r.min_squad} players yet, soonest first. Captains who turn on reminders get them on their phone before the match. Nothing for admins to send.</p>
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">Every upcoming match has a full squad.</p>'}`;
     },
   };
@@ -1006,7 +1006,7 @@
   }
 
   // ---------- staff: bans ----------
-  const bannedText = (r) => r.removed_from ? `Banned, and taken out of ${r.removed_from} upcoming ${r.removed_from === 1 ? 'squad' : 'squads'}. The ${r.removed_from === 1 ? 'captain has' : 'captains have'} been told.` : 'Banned';
+  const bannedText = (r) => r.removed_from ? `Banned, and taken out of ${r.removed_from} upcoming ${r.removed_from === 1 ? 'squad' : 'squads'}.` : 'Banned';
   let banKind = 'team';
   const bans = {
     async load() {
@@ -1018,7 +1018,7 @@
         <span class="sub" style="display:block">${b.until ? `${b.active ? 'Until' : 'Ended'} ${esc(shortDay(b.until))}` : 'No end date'} · banned${b.banned_by ? ' by ' + esc(b.banned_by) : ''} on ${esc(day(b.created_at))}</span></div>
         <div class="acts"><button class="btn small" data-act="unban" data-id="${b.id}" type="button">${b.active ? 'Lift ban' : 'Delete'}</button></div></li>`;
       const active = list.filter((b) => b.active), past = list.filter((b) => !b.active);
-      return `<h2>Bans</h2><p class="hint">A banned team's captain can still log in but cannot book slots. A banned player cannot be picked for matches up to the ban's end date, and is taken out of any squad they are already in for those matches (if the match has not started); their captains are told. The ban lifts by itself after the end date, and captains can pick them again. Captains see player bans, with the reason and end date, in the players list.</p>
+      return `<h2>Bans</h2><p class="hint">A banned team's captain can still log in but cannot book slots. A banned player cannot be picked for matches up to the ban's end date, and is taken out of any squad they are already in for those matches (if the match has not started). Nothing is sent to captains about what admins do: it is only in the activity log. The ban lifts by itself after the end date, and captains can pick them again. Captains see player bans, with the reason and end date, in the players list.</p>
         <div class="chooser">${[['team', 'Ban a team'], ['player', 'Ban a player']].map(([k, l]) => `<button type="button" data-kind="${k}" aria-pressed="${k === banKind}">${l}</button>`).join('')}</div>
         <form class="card stack-gap" data-form="ban-new" novalidate>
           ${banKind === 'team' ? `<label class="f">Team<select name="user_id"><option value="">Choose a team</option>${caps.map((c) => `<option value="${c.id}">${esc(c.team || 'Team')} (${esc(c.name || c.email)})</option>`).join('')}</select></label>`

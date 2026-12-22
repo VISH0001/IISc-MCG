@@ -571,7 +571,7 @@ async function sendReminders(env) {
     const mark = (...stages) => stages.forEach((st) => stamps.push(env.DB.prepare('INSERT OR IGNORE INTO push_sent (booking_id, stage, at) VALUES (?, ?, ?)').bind(b.id, st, Date.now())));
     // Reminders before the match. Morning matches (starting before 12 noon): 24, 12 and 8 hours before.
     // Afternoon and evening matches: 24, 10 and 3 hours before. The last one goes only if a squad is missing, to
-    // both captains: if either squad is missing, both captains are banned (rule 13).
+    // both captains. Reminders only ask for the squad: they do not mention bans.
     const morning = b.start_time < '12:00', second = morning ? 12 : 10, last = morning ? 8 : 3;
     // Booked after a reminder's time? That reminder is skipped (the booking alert already went out).
     const after = (h) => b.created_at > start - h * HOUR;
@@ -579,11 +579,11 @@ async function sendReminders(env) {
     if (left > 0 && left <= last * HOUR && !sentLast) {
       if (!squadOk) {
         await queueAlert(env, b.captain_id, { title: `Add your squad now: ${name}`,
-          body: `Your match starts at ${t12(b.start_time)} ${b.date === now.date ? 'today' : 'tomorrow'} (${matchWhen(b)}), and your squad is still missing. Add at least ${MIN_SQUAD} players before the match starts, or both captains will be banned.${oppMissing ? ` ${opp.team} has not added their squad either: please ask ${oppWho} to add it.` : ''}`,
+          body: `Your match starts at ${t12(b.start_time)} ${b.date === now.date ? 'today' : 'tomorrow'} (${matchWhen(b)}), and your squad is still missing. Add at least ${MIN_SQUAD} players before the match starts.${oppMissing ? ` ${opp.team} has not added their squad either: please ask ${oppWho} to add it.` : ''}`,
           url: matchUrl(b) + '&squad=1', tag: `m${b.id}` });
       } else if (oppMissing) {
         await queueAlert(env, b.captain_id, { title: `${opp.team} has no squad yet: ${name}`,
-          body: `Your match against ${opp.team} starts at ${t12(b.start_time)} ${b.date === now.date ? 'today' : 'tomorrow'} (${matchWhen(b)}), and they have not added their squad. If either squad is missing when the match starts, both captains will be banned. Please ask ${oppWho} to add it.`,
+          body: `Your match against ${opp.team} starts at ${t12(b.start_time)} ${b.date === now.date ? 'today' : 'tomorrow'} (${matchWhen(b)}), and they have not added their squad. Please ask ${oppWho} to add it.`,
           url: matchUrl(b), tag: `o${b.id}` });
       }
       mark('last', 'second', '24h');
@@ -632,25 +632,21 @@ async function sendReminders(env) {
   return deliverAlerts(env, 35);
 }
 
-// Booking changes: tell the captains involved, and tell other captains when a place opens up.
+// Booking changes by captains: tell the captains involved, and tell other captains when a place opens up.
+// What admins do (booking for a team, removing a team) sends nothing to anyone: it is only in the activity log and
+// the booking history.
 async function bookingAlerts(env, me, kind, b) {
+  if (isStaff(me)) return;
   const s = await getSettings(env);
   const other = await env.DB.prepare('SELECT id, team, captain_id FROM bookings WHERE date = ? AND start_time = ? AND id != ?').bind(b.date, b.start_time, b.id || 0).first();
-  const staff = isStaff(me), when = matchWhen(b), url = matchUrl(b);
+  const when = matchWhen(b), url = matchUrl(b);
   if (kind === 'booked') {
-    if (b.captain_id) {
-      await queueAlert(env, b.captain_id, staff && b.captain_id !== me.id
-        ? { title: `An admin booked a match for ${b.team}`, body: `${matchName(b.team, other && other.team)}, ${when}. Add your squad (at least ${MIN_SQUAD} players) before the match starts.`, url: url + '&squad=1' }
-        : { title: `Booked: ${matchName(b.team, other && other.team)}`, body: `${when}. Add your squad (at least ${MIN_SQUAD} players) before the match starts.`, url: url + '&squad=1', noEmail: true });
-    }
+    if (b.captain_id) await queueAlert(env, b.captain_id, { title: `Booked: ${matchName(b.team, other && other.team)}`, body: `${when}. Add your squad (at least ${MIN_SQUAD} players) before the match starts.`, url: url + '&squad=1', noEmail: true });
     if (other && other.captain_id) await queueAlert(env, other.captain_id, { title: `${b.team} will play you`, body: `Your match on ${when} is now ${matchName(other.team, b.team)}.`, url, noEmail: true });
     return;
   }
-  // cancelled or removed
-  if (staff && b.captain_id && b.captain_id !== me.id) await queueAlert(env, b.captain_id, { title: `An admin removed ${b.team} from a match`, body: `${b.team} is no longer playing on ${when}. Contact an admin if this is a mistake.`, url: '/dashboard#mine' });
-  if (other && other.captain_id) await queueAlert(env, other.captain_id, staff
-    ? { title: `${b.team} was removed from your match`, body: `An admin removed ${b.team}. Your match on ${when} is waiting for an opponent again.`, url }
-    : { title: `${b.team} cancelled your match`, body: `Your match on ${when} is waiting for an opponent again.`, url });
+  // cancelled by the captain
+  if (other && other.captain_id) await queueAlert(env, other.captain_id, { title: `${b.team} cancelled your match`, body: `Your match on ${when} is waiting for an opponent again.`, url });
   // A place opened up: tell captains who can still book in this cycle (not banned, under their limit, not already
   // in this slot) and who have booked a slot in the last 4 weeks. Sent straight away.
   if (s.state !== 'open' || !inCycle(b.date, s) || extWaiting(b.date, s) || matchStart(b.date, b.start_time) <= Date.now()) return;
@@ -2185,11 +2181,7 @@ async function api(request, env, url, ctx = {}) {
     await env.DB.prepare('INSERT INTO squad_history (booking_id, at, user_id, who, role, team, added, removed, players) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(b.id, Date.now(), me.id, whoName(me), me.role, b.team, JSON.stringify(added.filter((n) => !missed.includes(n))), JSON.stringify(removed), JSON.stringify(kept)).run();
     await act(env, me, 'Saved squad', `${b.team} · ${when(b.date, b.start_time)} · ${ids.length - missed.length} players${added.length ? ` · added ${added.join(', ')}` : ''}${removed.length ? ` · removed ${removed.join(', ')}` : ''}`);
-    if (isStaff(me) && b.captain_id && b.captain_id !== me.id && (added.length || removed.length)) {
-      await queueAlert(env, b.captain_id, { title: `An admin changed your squad: ${b.team}`,
-        body: `For your match on ${matchWhen(b)}${added.length ? `. Added: ${added.join(', ')}` : ''}${removed.length ? `. Removed: ${removed.join(', ')}` : ''}. The squad now has ${ids.length - missed.length} players.`, url: matchUrl(b) });
-      sendSoon(env, ctx);
-    }
+    // An admin's change to a squad sends nothing: it is in the activity log and the squad history.
     if (missed.length) fail(409, `Saved, but ${missed.join(', ')} just reached the match limit and ${missed.length === 1 ? 'was' : 'were'} left out.`);
     return json({ ok: true });
   }
@@ -2456,8 +2448,8 @@ async function api(request, env, url, ctx = {}) {
     await act(env, me, kind, `${name}${until ? ` until ${nice(until)}` : ' with no end date'} · ${reason}`);
     let removedFrom = 0;
     if (playerId) {
-      // Squads for matches that have not started yet, up to the ban's last day: the player is taken out, and the
-      // team's captain is told (with how many players are left).
+      // Squads for matches that have not started yet, up to the ban's last day: the player is taken out. Nothing is
+      // sent to the captain (admins' actions only go in the logs); the match reminders still ask for a full squad.
       const { results: hit } = await env.DB.prepare(`SELECT b.* FROM squad_players sp JOIN bookings b ON b.id = sp.booking_id
           WHERE sp.player_id = ? AND (b.date > ? OR (b.date = ? AND b.start_time > ?)) AND (? IS NULL OR b.date <= ?)
           ORDER BY b.date, b.start_time`).bind(playerId, now.date, now.date, now.hm, until, until).all();
@@ -2468,14 +2460,8 @@ async function api(request, env, url, ctx = {}) {
         await env.DB.prepare('INSERT INTO squad_history (booking_id, at, user_id, who, role, team, added, removed, players) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
           .bind(b.id, Date.now(), me.id, `${whoName(me)} (player banned)`, me.role, b.team, '[]', JSON.stringify([pname]), JSON.stringify(left.map((x) => x.name))).run();
         await act(env, me, 'Removed banned player from squad', `${pname} · ${b.team} · ${when(b.date, b.start_time)} · ${left.length} players left`);
-        if (b.captain_id) {
-          const short = MIN_SQUAD - left.length;
-          await queueAlert(env, b.captain_id, { title: `Banned player removed from your squad: ${b.team}`,
-            body: `${pname} is banned until ${nice(until)}, so they have been taken out of your squad for the match on ${matchWhen(b)}. The squad now has ${left.length} players.${short > 0 ? ` Please add at least ${short} more before the match starts.` : ''}`, url: matchUrl(b) });
-        }
         removedFrom++;
       }
-      if (removedFrom) sendSoon(env, ctx);
     }
     return json({ ok: true, removed_from: removedFrom });
   }
