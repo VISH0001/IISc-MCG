@@ -120,6 +120,7 @@ const MCG = (() => {
     };
     tick(); btn._cool = setInterval(tick, 1000);
   }
+  let visited = Promise.resolve(); // done once this page open is counted
   // Visitor count: each browser keeps a random number (nothing about the person), sent once per page open.
   (function countVisit() {
     try {
@@ -130,8 +131,8 @@ const MCG = (() => {
       }
       const name = location.pathname.replace(/\.html$/, '').replace(/^\/+|\/+$/g, '') || 'index';
       const page = { index: 'schedule', help: 'guide' }[name] || name;
-      fetch('/api/visit', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', 'x-mcg': '1' }, body: JSON.stringify({ vid, page }) }).catch(() => {});
+      visited = fetch('/api/visit', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', 'x-mcg': '1' }, body: JSON.stringify({ vid, page }) }).catch(() => {});
     } catch (e) { /* storage blocked: not counted */ }
   })();
-  return { cooldown, initMenu, matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, leftText, TABS };
+  return { visited: () => visited, cooldown, initMenu, matchText, esc, pad, parse, iso, addDays, daysBetween, t12, range, fmtDay, fmtMoment, WEEKDAYS, nowIST, toLocalInput, api, toast, bookingLine, leftText, TABS };
 })();

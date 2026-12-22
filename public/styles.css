@@ -403,3 +403,4 @@ input[readonly] { background: var(--soft); color: var(--mute); }
 .vis-bar { flex: 1; height: 10px; border-radius: 5px; background: var(--soft); overflow: hidden; }
 .vis-bar i { display: block; height: 100%; background: var(--field2); border-radius: 5px; }
 .vis-num { flex: none; min-width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
+.visit-count { text-align: center; color: var(--mute); font-size: .9rem; margin: 18px 0 4px; font-variant-numeric: tabular-nums; }

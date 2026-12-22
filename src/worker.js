@@ -2549,6 +2549,11 @@ async function api(request, env, url, ctx = {}) {
     ]);
     return new Response(null, { status: 204 });
   }
+  // The all-time visitor count shown on the public schedule page.
+  if (path === '/api/visitors' && method === 'GET') {
+    const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM visitor_ids').first();
+    return json({ visitors: r.n });
+  }
   // Visitor numbers for admins: today, the last 7 and 30 days, all time, each of the last 14 days, and opens per page.
   if (path === '/api/visits' && method === 'GET') {
     needStaff();
