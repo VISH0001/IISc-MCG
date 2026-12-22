@@ -50,6 +50,13 @@ Live site: https://mcg.iisc.workers.dev/
   extra days. Booking for the days already in the cycle carries on meanwhile. Slot and player limits count across
   the whole cycle (extra days included). Moving the end date back before the extra days removes the extension;
   starting or scheduling a new cycle clears it too. No "place free" alerts go out for extra days that are not open yet.
+- **RA / Postdoc etc. and Gymkhana membership**: registering one asks for the Gymkhana membership as a PDF (at most
+  4 MB) and the date it ends, not a membership number. A captain cannot add an RA / Postdoc to a squad unless a PDF is
+  saved and the membership is valid on the match day: tapping the player in the squad picker opens "Update membership"
+  (PDF + end date), and the player is added once it is saved. Older RA records (no PDF) and ended memberships are asked
+  for again this way; pre-filled squads leave them out with the reason. Captains and admins can also update it from the
+  Players tab. Only admins can open the PDFs (Players tab > View PDF). Admins saving a squad are not blocked.
+  PDFs are stored in the D1 database in 90 KB pieces (tables member_docs and member_doc_parts); only the latest per player is kept.
 - **Reminders before a match**: morning matches (starting before 12 noon) 24, 12 and 8 hours before; afternoon and
   evening matches 24, 10 and 3 hours before. The first two say whether the squad is ready. The last goes only if a
   squad is missing, to both captains (both are banned if either squad is missing), with the other captain's contact.

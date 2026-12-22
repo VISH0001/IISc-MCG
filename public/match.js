@@ -125,7 +125,7 @@
         intro = `<b>Started from your squad for ${esc(fmtDay(last.date))}${last.opponent ? ` vs ${esc(last.opponent)}` : ''}.</b> Remove anyone who isn't playing this match, add the rest, then tap Save squad. Nothing is saved until you do.`
           + (cannot.length ? `<br>Left out because they can't play this match: ${cannot.map((p) => `${esc(p.name)} (${esc(p.why)})`).join('; ')}.` : '');
       }
-      MCG.squadPicker(host, { bookingId: team.booking_id, players: start, min: data.min_squad, max: data.max_squad, limit: data.player_limit,
+      MCG.squadPicker(host, { bookingId: team.booking_id, players: start, min: data.min_squad, max: data.max_squad, limit: data.player_limit, date: data.date,
         onSaved: load, onClose: () => { b.hidden = false; }, intro });
       return;
     }

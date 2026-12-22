@@ -169,7 +169,7 @@
       let p;
       try {
         if (!team) throw new Error("Please enter your team's name.");
-        p = MCG.readPlayer(e.target);
+        p = await MCG.readPlayer(e.target);
       } catch (x) { $('signupErr').textContent = x.message; return; }
       $('signupGo').disabled = true;
       try { next(await api('/api/auth/signup', { method: 'POST', body: { ticket, team, ...p, device: device() } })); }

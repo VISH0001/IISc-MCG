@@ -267,7 +267,7 @@
   };
   async function submitDetails(form) {
     let body;
-    if (myPlayer) body = MCG.readPlayer(form);
+    if (myPlayer) body = await MCG.readPlayer(form);
     else {
       const f = fields(form);
       if (!f.name.trim() || !f.phone.trim()) throw new Error('Please fill in your name and mobile number.');
@@ -275,7 +275,7 @@
     }
     const r = await api('/api/me/profile', { method: 'POST', body });
     me = r.user;
-    if (myPlayer) myPlayer = { ...myPlayer, ...body };
+    if (myPlayer) myPlayer = (await api('/api/me')).player || myPlayer;
     drawWho();
     return true;
   }
@@ -375,11 +375,12 @@
           <span class="sub">${esc(p.department)}</span>
           <span class="sub" style="display:block"><a href="mailto:${esc(p.email)}">${esc(p.email)}</a> · <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
           <span class="sub" style="display:block">${esc(MCG.designationName(p) || 'Designation not set')}${staff && p.id_number ? ` · ${p.id_type === 'sr' ? 'SR No.' : 'Membership No.'}: ${esc(p.id_number)}` : ''}</span>
+          ${p.designation === 'ra' ? `<span class="sub" style="display:block">Gymkhana membership: ${p.member_ok ? `valid until ${esc(MCG.shortDay(p.member_until))}` : `<b style="display:inline;font-size:inherit;color:var(--red)">${p.member_doc ? `ended ${esc(MCG.shortDay(p.member_until))}, needs updating` : 'needs updating'}</b>`}${staff && p.member_doc ? ` · <a href="/api/players/${p.id}/membership" target="_blank" rel="noopener">View PDF</a>` : ''}</span>` : ''}
           ${staff ? `<span class="sub" style="display:block">Added by ${esc(p.added_by || 'unknown')}${p.added_role ? ` (${esc(ROLE[p.added_role] || p.added_role)})` : ''}${p.created_at ? `, ${esc(stamp(p.created_at))}` : ''}${p.edits ? ` · edited ${p.edits} ${p.edits === 1 ? 'time' : 'times'}` : ''}</span>` : ''}
           <span class="sub" style="display:block">Matches this cycle: <b style="display:inline;font-size:inherit">${p.played}</b></span>
           ${p.ban ? `<span class="sub ban-line">${esc(banLine(p.ban))}</span>` : ''}</div>
-          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button><button class="btn small" type="button" data-act="p-hist">History</button><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
-          <div class="p-form" style="flex:1 1 100%" hidden></div>` : `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button></div><div class="p-form" style="flex:1 1 100%" hidden></div>`}</li>`).join('')
+          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button>${p.designation === 'ra' ? '<button class="btn small" type="button" data-act="p-member">Update membership</button>' : ''}<button class="btn small" type="button" data-act="p-hist">History</button><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
+          <div class="p-form" style="flex:1 1 100%" hidden></div>` : `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button>${p.designation === 'ra' ? '<button class="btn small" type="button" data-act="p-member">Update membership</button>' : ''}</div><div class="p-form" style="flex:1 1 100%" hidden></div>`}</li>`).join('')
         || `<li class="empty-note">${players.list.length ? 'No player matches your search.' : 'No players registered yet.'}</li>`;
       if (list.length > 300) panel.querySelector('[data-shown]').textContent += ' (showing the first 300: search to narrow down)';
     },
@@ -433,6 +434,12 @@
           } catch (x) { box.innerHTML = `<p class="notice bad">${esc(x.message)}</p>`; }
           return;
         }
+        if (act === 'p-member') {
+          const box = item.querySelector('.p-form');
+          if (!box.hidden && box.dataset.kind === act) { box.hidden = true; return; }
+          box.dataset.kind = act; box.hidden = false; box.innerHTML = MCG.memberForm(p);
+          return;
+        }
         if (act === 'p-edit' || act === 'p-ban') {
           const box = item.querySelector('.p-form');
           if (!box.hidden && box.dataset.kind === act) { box.hidden = true; return; }
@@ -448,7 +455,8 @@
         e.preventDefault();
         const form = e.target, btn = form.querySelector('button[type="submit"]'), kind = form.dataset.form;
         if (kind === 'register') return run(btn, async () => { await MCG.submitRegister(form); refresh(); });
-        if (kind === 'p-edit') return run(btn, async () => { await api(`/api/players/${form.dataset.id}`, { method: 'PUT', body: MCG.readPlayer(form) }); toast('Player saved'); refresh(); });
+        if (kind === 'p-edit') return run(btn, async () => { await api(`/api/players/${form.dataset.id}`, { method: 'PUT', body: await MCG.readPlayer(form) }); toast('Player saved'); refresh(); });
+        if (kind === 'member') return run(btn, async () => { await MCG.submitMember(form); refresh(); });
         if (kind === 'ban') return submitBan(form, btn);
         if (kind === 'depts') return run(btn, async () => { const r = await api('/api/departments', { method: 'POST', body: { names: fields(form).names } }); toast(r.added ? `${r.added} added` : 'Already in the list'); refresh(); });
       };

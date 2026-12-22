@@ -109,6 +109,10 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS email_logins (
      email TEXT PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
      sent_at INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 1, first_sent INTEGER NOT NULL)`,
+  // Gymkhana membership PDFs of RA / Postdoc players, kept in pieces (one row per piece).
+  `CREATE TABLE IF NOT EXISTS member_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL, size INTEGER NOT NULL,
+     uploaded_at INTEGER NOT NULL, uploaded_by INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS member_doc_parts (doc_id INTEGER NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (doc_id, idx))`,
   `CREATE TABLE IF NOT EXISTS email_tickets (token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS password_resets (
      user_id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL, salt TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
@@ -126,6 +130,7 @@ const NEW_COLUMNS = [
   ['slots', 'single', 'INTEGER NOT NULL DEFAULT 0'], // 1 = a slot for one date only (valid_from = valid_to = that date)
   ['sessions', 'device', 'TEXT'], ['sessions', 'created_at', 'INTEGER'], // 'mobile' (phone or tablet) or 'computer'
   ['users', 'player_id', 'INTEGER'], // a captain's own player record
+  ['players', 'member_until', 'TEXT'], ['players', 'member_doc', 'INTEGER'], // RA / Postdoc: Gymkhana membership end date and PDF
 ];
 
 // ---------- small helpers ----------
@@ -843,18 +848,55 @@ async function playerFields(env, body) {
   const depts = await departmentNames(env);
   const dept = depts.find((d) => d.toLowerCase() === String(body.department ?? '').trim().toLowerCase());
   if (!dept) fail(400, depts.length ? 'Please choose a department from the list.' : 'No departments have been set up yet. Please ask an admin to add them.');
-  // Designation decides the number asked for: SR No. for students, Gymkhana membership No. for RAs and postdocs, none otherwise.
+  // Designation decides the number asked for: SR No. for students; none otherwise. RA / Postdoc etc. give their
+  // Gymkhana membership as a PDF with its end date instead (membershipInput), not a number.
   const designation = Object.hasOwn(DESIGNATIONS, String(body.designation)) ? body.designation : fail(400, 'Please choose the designation: Student, RA / Postdoc etc., Faculty or Officer.');
   const idType = designation === 'student' ? 'sr' : designation === 'ra' ? 'gymkhana' : 'na';
   let idNumber = String(body.id_number ?? '').trim();
   if (idType === 'sr' && !/^\d{5}$/.test(idNumber)) fail(400, 'Please enter the last 5 digits of the SR No.');
-  if (idType === 'gymkhana' && !/^[A-Za-z0-9/-]{1,20}$/.test(idNumber)) fail(400, 'Please enter the Gymkhana membership No.');
-  if (idType === 'na') idNumber = '';
+  if (idType !== 'sr') idNumber = '';
   return {
     name: text(body.name, 60, "the player's name"), department: dept, email: email(body.email, true),
     phone: mobile(body.phone), designation, id_type: idType, id_number: idNumber,
   };
 }
+// Gymkhana membership of an RA / Postdoc player: a PDF (at most 4 MB) and the date it ends. It counts for a match
+// only if a PDF is saved and the membership has not ended by the match date.
+const MEMBER_MAX = 4 * 1024 * 1024, MEMBER_PART = 90 * 1024;
+const memberOk = (p, date) => p.designation !== 'ra' || !!(p.member_doc && p.member_until && p.member_until >= date);
+// From a form: { until, bytes } (bytes null when only the date is given), or null when neither is given and not required.
+function membershipInput(body, required, forDate) {
+  const hasPdf = typeof body.member_pdf === 'string' && body.member_pdf.length > 0;
+  const until = body.member_until ? String(body.member_until) : '';
+  if (!hasPdf && !until) { if (required) fail(400, 'Please upload the Gymkhana membership (PDF) and enter the date it ends.'); return null; }
+  if (!isDate(until)) fail(400, 'Please enter the date the Gymkhana membership ends.');
+  if (until < istNow().date) fail(400, 'That Gymkhana membership has already ended. Please upload the renewed membership and its new end date.');
+  if (forDate && until < forDate) fail(400, `This membership ends on ${nice(until)}, before the match on ${nice(forDate)}. Please upload a membership that is valid on the match day.`);
+  if (!hasPdf) { if (required) fail(400, 'Please upload the Gymkhana membership as a PDF.'); return { until, bytes: null }; }
+  const b64 = body.member_pdf.replace(/^data:[^,]*,/, '');
+  if (b64.length > Math.ceil(MEMBER_MAX / 3) * 4 + 8) fail(400, 'The membership PDF is too large (at most 4 MB). Please upload a smaller file.');
+  let bytes;
+  try { bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); } catch { fail(400, 'The membership file could not be read. Please choose it again.'); }
+  if (bytes.length < 5 || String.fromCharCode(...bytes.slice(0, 5)) !== '%PDF-') fail(400, 'Please upload the Gymkhana membership as a PDF file.');
+  return { until, bytes };
+}
+// Saves a membership for a player: the new PDF (replacing any earlier one) and its end date, in one go.
+async function saveMembership(env, playerId, mem, me) {
+  if (!mem.bytes) { await env.DB.prepare('UPDATE players SET member_until = ? WHERE id = ?').bind(mem.until, playerId).run(); return; }
+  const doc = `(SELECT MAX(id) FROM member_docs WHERE player_id = ${Number(playerId)})`;
+  const stmts = [env.DB.prepare('INSERT INTO member_docs (player_id, size, uploaded_at, uploaded_by) VALUES (?, ?, ?, ?)').bind(playerId, mem.bytes.length, Date.now(), me ? me.id : null)];
+  for (let i = 0, k = 0; i < mem.bytes.length; i += MEMBER_PART, k++) {
+    stmts.push(env.DB.prepare(`INSERT INTO member_doc_parts (doc_id, idx, data) VALUES (${doc}, ?, ?)`).bind(k, mem.bytes.slice(i, i + MEMBER_PART).buffer));
+  }
+  stmts.push(
+    env.DB.prepare(`DELETE FROM member_doc_parts WHERE doc_id IN (SELECT id FROM member_docs WHERE player_id = ? AND id != ${doc})`).bind(playerId),
+    env.DB.prepare(`DELETE FROM member_docs WHERE player_id = ? AND id != ${doc}`).bind(playerId),
+    env.DB.prepare(`UPDATE players SET member_doc = ${doc}, member_until = ? WHERE id = ?`).bind(mem.until, playerId),
+  );
+  await env.DB.batch(stmts);
+}
+const memberChange = (p, mem) => [{ field: 'Gymkhana membership', from: p && p.member_until ? `valid until ${nice(p.member_until)}` : '(none)',
+  to: `${mem.bytes ? 'new PDF, ' : ''}valid until ${nice(mem.until)}` }];
 // Another registered player with the same email, mobile or SR No. Returns a message saying which, or null.
 async function duplicatePlayer(env, f, exceptId = 0) {
   const d = await env.DB.prepare(`SELECT name, department, email, phone, id_type, id_number FROM players
@@ -992,7 +1034,8 @@ async function api(request, env, url, ctx = {}) {
   };
   // What signing up shows: the player record already saved with this email (if any) and the departments.
   const signupInfo = async (mail) => {
-    const p = await env.DB.prepare('SELECT name, department, email, phone, designation, id_type, id_number FROM players WHERE lower(email) = ?').bind(mail).first();
+    const p = await env.DB.prepare('SELECT name, department, email, phone, designation, id_type, id_number, member_until, member_doc FROM players WHERE lower(email) = ?').bind(mail).first();
+    if (p) p.member_doc = !!p.member_doc;
     return { signup: true, email: mail, player: p || null, departments: await departmentNames(env), iisc: isIiscEmail(mail) };
   };
   const ticketFrom = async (body) => {
@@ -1094,7 +1137,7 @@ async function api(request, env, url, ctx = {}) {
   // Signing up as a captain: player details (filled in from the player record if there is one) and the team name.
   // Registers the person as a player (or updates their record) and as the team's captain, and logs them in.
   if (path === '/api/auth/signup' && method === 'POST') {
-    const body = await readBody(request);
+    const body = await readBody(request, 6000000);
     const t = await ticketFrom(body);
     const keys = ['u:' + t.email];
     const { captain } = await loginsFor(t.email);
@@ -1105,6 +1148,9 @@ async function api(request, env, url, ctx = {}) {
     if (taken) fail(409, `${taken.team} already has a captain${taken.name ? ` (${taken.name})` : ''}. Please use another team name, or ask an admin if this needs to change.`);
     const f = await playerFields(env, { ...body, email: t.email });
     const old = await env.DB.prepare('SELECT * FROM players WHERE lower(email) = ?').bind(t.email).first();
+    if (f.designation === 'ra' && old && old.id_type === 'gymkhana') f.id_number = old.id_number || '';
+    // RA / Postdoc etc.: the Gymkhana membership PDF and end date, unless a current one is already saved.
+    const mem = f.designation === 'ra' ? membershipInput(body, !(old && old.designation === 'ra' && memberOk(old, now.date))) : null;
     const dupMsg = await duplicatePlayer(env, f, old ? old.id : 0);
     if (dupMsg) fail(409, `${dupMsg} If that is you, please ask an admin to correct the player record.`);
     const uname = 'captain:' + t.email, at = Date.now();
@@ -1126,7 +1172,8 @@ async function api(request, env, url, ctx = {}) {
       throw e;
     }
     const user = await env.DB.prepare('SELECT * FROM users WHERE username = ?').bind(uname).first();
-    const pc = old ? playerChanges(old, f) : [];
+    if (mem) await saveMembership(env, user.player_id, mem, user);
+    const pc = (old ? playerChanges(old, f) : []).concat(old && mem ? memberChange(old, mem) : []);
     await env.DB.batch([
       old ? (pc.length ? playerHistory(env, user, old.id, 'Edited by the player at captain sign-up', pc) : null) : playerHistory(env, user, user.player_id, 'Added (captain sign-up)'),
       env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -1159,20 +1206,23 @@ async function api(request, env, url, ctx = {}) {
     if (!me) return json({ user: null });
     const ban = me.role === 'captain' ? await teamBan(env, me.id, now.date) : null;
     const player = me.role === 'captain' && me.player_id
-      ? await env.DB.prepare('SELECT id, name, department, email, phone, designation, id_type, id_number FROM players WHERE id = ?').bind(me.player_id).first() : null;
+      ? await env.DB.prepare('SELECT id, name, department, email, phone, designation, id_type, id_number, member_until, member_doc FROM players WHERE id = ?').bind(me.player_id).first() : null;
+    if (player) player.member_doc = !!player.member_doc;
     return json({ user: publicUser(me), confirmed: !!me.confirmed, ban, player });
   }
   // Your details. The email is how you log in, so it stays as it is. Admins and the main admin: name and mobile.
   // Captains: their player details too (name, department, designation, number, mobile).
   if (path === '/api/me/profile' && method === 'POST') {
     if (!me) fail(401, 'Please log in.');
-    const body = await readBody(request);
+    const body = await readBody(request, 6000000);
     let name, phone, player = null, pc = [];
     if (me.role === 'captain' && me.player_id) {
       player = await env.DB.prepare('SELECT * FROM players WHERE id = ?').bind(me.player_id).first();
     }
     if (player) {
       const f = await playerFields(env, { ...body, email: player.email });
+      if (f.designation === 'ra' && player.id_type === 'gymkhana') f.id_number = player.id_number || '';
+      player.mem = f.designation === 'ra' ? membershipInput(body, !(player.designation === 'ra' && memberOk(player, now.date))) : null;
       const dupMsg = await duplicatePlayer(env, f, player.id);
       if (dupMsg) fail(409, `${dupMsg} If that is you, please ask an admin to correct the player record.`);
       pc = playerChanges(player, f);
@@ -1206,6 +1256,10 @@ async function api(request, env, url, ctx = {}) {
       .bind(me.id, Date.now(), me.id, whoName({ ...me, name }), me.role, me.name ? 'Changed details' : 'Added details', JSON.stringify(changes)));
     try { await env.DB.batch(stmts); }
     catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'Another player already has this mobile number or SR No.'); throw e; }
+    if (player && player.mem) {
+      await saveMembership(env, player.id, player.mem, me);
+      await playerHistory(env, { ...me, name }, player.id, 'Membership updated', memberChange(player, player.mem)).run();
+    }
     const all = [...changes, ...pc.filter((c) => c.field !== 'Name' && c.field !== 'Mobile')];
     if (all.length) await act(env, { ...me, name }, me.name ? 'Updated own details' : 'Added own details', all.map((c) => `${c.field}: ${c.from || '(none)'} → ${c.to}`).join(' · '));
     return json({ ok: true, user: publicUser({ ...me, name, phone }) });
@@ -1615,12 +1669,14 @@ async function api(request, env, url, ctx = {}) {
     const limitApplies = booking ? inCycle(booking.date, s) : true;
     const players = results.map((p) => {
       const out = { id: p.id, name: p.name, department: p.department, designation: p.designation || '', email: p.email, phone: p.phone, played: counts[p.id] || 0, ban: bans[p.id] || null };
+      if (p.designation === 'ra') Object.assign(out, { member_until: p.member_until || null, member_doc: !!p.member_doc, member_ok: memberOk(p, booking ? booking.date : now.date) });
       if (staff) Object.assign(out, { id_type: p.id_type, id_number: p.id_number, added_by: p.added_by, added_role: p.added_role, created_at: p.created_at, edits: p.edits });
       if (booking) {
         let why = '';
         if (otherIds.has(p.id)) why = 'Playing for the other team in this match';
         else if (out.ban) why = `Banned${out.ban.until ? ` until ${nice(out.ban.until)}` : ''}: ${out.ban.reason}`;
         else if (limitApplies && out.played >= s.player_limit) why = `Already in ${out.played} ${out.played === 1 ? 'match' : 'matches'} this cycle (limit ${s.player_limit})`;
+        else if (!memberOk(p, booking.date)) { why = p.member_doc ? `Gymkhana membership ended ${nice(p.member_until)}` : 'Gymkhana membership not uploaded'; out.needs_member = true; }
         out.available = !why; out.why = why; out.in_squad = thisIds.has(p.id);
       }
       return out;
@@ -1629,7 +1685,9 @@ async function api(request, env, url, ctx = {}) {
   }
   if (path === '/api/players' && method === 'POST') {
     needUser();
-    const f = await playerFields(env, await readBody(request));
+    const body = await readBody(request, 6000000);
+    const f = await playerFields(env, body);
+    const mem = f.designation === 'ra' ? membershipInput(body, true) : null;
     const dupMsg = await duplicatePlayer(env, f);
     if (dupMsg) fail(409, `${dupMsg} Search for the player instead of registering them again.`);
     let r;
@@ -1642,8 +1700,9 @@ async function api(request, env, url, ctx = {}) {
       }
       throw e;
     }
+    if (mem) await saveMembership(env, r.meta.last_row_id, mem, me);
     await playerHistory(env, me, r.meta.last_row_id, 'Added').run();
-    await act(env, me, 'Registered player', `${f.name} · ${DESIGNATIONS[f.designation]} · ${f.department}`);
+    await act(env, me, 'Registered player', `${f.name} · ${DESIGNATIONS[f.designation]} · ${f.department}${mem ? ` · membership until ${nice(mem.until)}` : ''}`);
     return json({ ok: true, player: { id: r.meta.last_row_id, name: f.name, department: f.department } });
   }
   // --- import many players at once from a sheet (CEO only). check: true only checks and changes nothing. ---
@@ -1691,7 +1750,7 @@ async function api(request, env, url, ctx = {}) {
         if (!d) fail(400, 'Department is missing.');
         const idType = designation === 'student' ? 'sr' : designation === 'ra' ? 'gymkhana' : 'na';
         if (idType === 'sr' && !/^\d{5}$/.test(idNumber)) fail(400, idNumber ? `SR No. "${idNumber.slice(0, 30)}" should be the last 5 digits.` : 'SR No. is missing (needed for students).');
-        if (idType === 'gymkhana' && !/^[A-Za-z0-9/-]{1,20}$/.test(idNumber)) fail(400, idNumber ? `Membership No. "${idNumber.slice(0, 30)}" can only have letters, digits, / and -.` : 'Gymkhana membership No. is missing (needed for RA / Postdoc).');
+        if (idType === 'gymkhana' && idNumber && !/^[A-Za-z0-9/-]{1,20}$/.test(idNumber)) fail(400, `Membership No. "${idNumber.slice(0, 30)}" can only have letters, digits, / and -.`);
         const f = {
           name: text(r.name, 60, "the player's name"), department: d, email: email(r.email, true), phone: mobile(r.phone),
           designation, id_type: idType, id_number: idType === 'na' ? '' : idNumber,
@@ -1755,11 +1814,38 @@ async function api(request, env, url, ctx = {}) {
     }
     return json({ player: { id: p.id, name: p.name }, entries });
   }
+  // An RA / Postdoc player's Gymkhana membership: any captain or admin can upload it (with its end date), for example
+  // when adding the player to a squad. for_date: the match it is needed for, which it must not end before.
+  if ((m = path.match(/^\/api\/players\/(\d+)\/membership$/)) && method === 'POST') {
+    needUser();
+    const p = await env.DB.prepare('SELECT * FROM players WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That player no longer exists.');
+    if (p.designation !== 'ra') fail(400, 'Only RA / Postdoc players need a Gymkhana membership.');
+    const body = await readBody(request, 6000000);
+    const mem = membershipInput(body, true, isDate(body.for_date) ? body.for_date : '');
+    await saveMembership(env, p.id, mem, me);
+    await playerHistory(env, me, p.id, 'Membership updated', memberChange(p, mem)).run();
+    await act(env, me, 'Updated membership', `${p.name} · valid until ${nice(mem.until)}`);
+    return json({ ok: true, member_until: mem.until });
+  }
+  if ((m = path.match(/^\/api\/players\/(\d+)\/membership$/)) && method === 'GET') {
+    needStaff();
+    const doc = await env.DB.prepare('SELECT d.id, d.size, p.name FROM players p JOIN member_docs d ON d.id = p.member_doc WHERE p.id = ?').bind(Number(m[1])).first()
+      || fail(404, 'No membership PDF has been uploaded for this player.');
+    const { results } = await env.DB.prepare('SELECT data FROM member_doc_parts WHERE doc_id = ? ORDER BY idx').bind(doc.id).all();
+    const out = new Uint8Array(doc.size); let at = 0;
+    for (const r of results) { const part = new Uint8Array(r.data); out.set(part, at); at += part.length; }
+    const fname = `${doc.name.replace(/[^A-Za-z0-9 .-]/g, '').trim() || 'player'} Gymkhana membership.pdf`;
+    return new Response(out, { headers: { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="${fname}"`,
+      'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
+  }
   if ((m = path.match(/^\/api\/players\/(\d+)$/))) {
     needStaff();
     const p = await env.DB.prepare('SELECT * FROM players WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That player no longer exists.');
     if (method === 'PUT') {
-      const f = await playerFields(env, await readBody(request));
+      const body = await readBody(request, 6000000);
+      const f = await playerFields(env, body);
+      if (f.designation === 'ra' && p.id_type === 'gymkhana') f.id_number = p.id_number || '';
+      const mem = f.designation === 'ra' ? membershipInput(body, false) : null;
       const dupMsg = await duplicatePlayer(env, f, p.id);
       if (dupMsg) fail(409, dupMsg);
       try {
@@ -1775,6 +1861,7 @@ async function api(request, env, url, ctx = {}) {
       if ((p.id_number || '') !== f.id_number || p.id_type !== f.id_type) {
         changes.push({ field: p.id_type === f.id_type ? numLabel(f.id_type) : `${numLabel(p.id_type)} / ${numLabel(f.id_type)}`, from: p.id_number || '', to: f.id_number });
       }
+      if (mem) { await saveMembership(env, p.id, mem, me); changes.push(...memberChange(p, mem)); }
       if (changes.length) await playerHistory(env, me, p.id, 'Edited', changes).run();
       await act(env, me, 'Edited player', (f.name === p.name ? f.name : `${p.name} → ${f.name}`) + (changes.length ? ` · ${changes.map((c) => c.field).join(', ')}` : ''));
       return json({ ok: true });
@@ -1782,7 +1869,9 @@ async function api(request, env, url, ctx = {}) {
     if (method === 'DELETE') {
       const used = await env.DB.prepare('SELECT COUNT(*) AS n FROM squad_players WHERE player_id = ?').bind(p.id).first();
       if (used.n) fail(409, `${p.name} is in ${used.n} ${used.n === 1 ? 'squad' : 'squads'}, so the record is kept. Ban the player instead if needed.`);
-      await env.DB.batch([env.DB.prepare('DELETE FROM players WHERE id = ?').bind(p.id), env.DB.prepare('DELETE FROM player_history WHERE player_id = ?').bind(p.id)]);
+      await env.DB.batch([env.DB.prepare('DELETE FROM players WHERE id = ?').bind(p.id), env.DB.prepare('DELETE FROM player_history WHERE player_id = ?').bind(p.id),
+        env.DB.prepare('DELETE FROM member_doc_parts WHERE doc_id IN (SELECT id FROM member_docs WHERE player_id = ?)').bind(p.id),
+        env.DB.prepare('DELETE FROM member_docs WHERE player_id = ?').bind(p.id)]);
       await act(env, me, 'Deleted player', `${p.name} · ${p.department}`);
       return json({ ok: true });
     }
@@ -1803,7 +1892,7 @@ async function api(request, env, url, ctx = {}) {
     if (ids.length > MAX_SQUAD) fail(400, `A squad can have at most ${MAX_SQUAD} players.`);
     const ph = ids.map(() => '?').join(',');
     const [{ results: found }, counts, bans, { results: other }, { results: before }] = await Promise.all([
-      env.DB.prepare(`SELECT id, name FROM players WHERE id IN (${ph})`).bind(...ids).all(),
+      env.DB.prepare(`SELECT id, name, designation, member_doc, member_until FROM players WHERE id IN (${ph})`).bind(...ids).all(),
       playedCounts(env, s, b.id),
       playerBans(env, b.date),
       env.DB.prepare(`SELECT sp.player_id FROM squad_players sp JOIN bookings o ON o.id = sp.booking_id WHERE o.date = ? AND o.start_time = ? AND o.id != ?`).bind(b.date, b.start_time, b.id).all(),
@@ -1811,6 +1900,10 @@ async function api(request, env, url, ctx = {}) {
     ]);
     if (found.length !== ids.length) fail(400, 'Some of these players are no longer registered. Please refresh and try again.');
     const name = Object.fromEntries(found.map((p) => [p.id, p.name]));
+    if (!isStaff(me)) {
+      const lapsed = found.filter((p) => !memberOk(p, b.date)).map((p) => p.name);
+      if (lapsed.length) fail(400, `The Gymkhana membership of ${lapsed.join(', ')} (RA / Postdoc etc.) needs updating before ${lapsed.length === 1 ? 'they can' : 'they can'} play: search for them in the squad picker and tap their name to upload it.`);
+    }
     const otherSet = new Set(other.map((r) => r.player_id));
     const limitApplies = inCycle(b.date, s);
     for (const id of ids) {
@@ -1896,7 +1989,7 @@ async function api(request, env, url, ctx = {}) {
         ORDER BY b.date DESC, b.start_time DESC LIMIT 1`).bind(b.captain_id, b.team, b.date, b.start_time).first();
       if (!prev) continue;
       const [{ results: list }, counts, bans] = await Promise.all([
-        env.DB.prepare(`SELECT p.id, p.name, p.department FROM squad_players sp JOIN players p ON p.id = sp.player_id
+        env.DB.prepare(`SELECT p.id, p.name, p.department, p.designation, p.member_doc, p.member_until FROM squad_players sp JOIN players p ON p.id = sp.player_id
           WHERE sp.booking_id = ? ORDER BY sp.pos`).bind(prev.id).all(),
         playedCounts(env, s, b.id),
         playerBans(env, b.date),
@@ -1910,6 +2003,7 @@ async function api(request, env, url, ctx = {}) {
           if (other.has(p.id)) why = 'playing for the other team in this match';
           else if (bans[p.id]) why = `banned${bans[p.id].until ? ` until ${nice(bans[p.id].until)}` : ''}`;
           else if (limitApplies && (counts[p.id] || 0) >= s.player_limit) why = `already in ${counts[p.id]} ${counts[p.id] === 1 ? 'match' : 'matches'} this cycle (limit ${s.player_limit})`;
+          else if (!memberOk(p, b.date)) why = 'Gymkhana membership needs updating: search for them and tap their name to update it';
           return { id: p.id, name: p.name, department: p.department, available: !why, why };
         }),
       };
