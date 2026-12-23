@@ -57,7 +57,7 @@
     const on = !!(sub && st.this_device);
     if (Notification.permission === 'denied') return `<div class="card stack-gap reminder-card">${head}<p class="notice bad" style="margin:0">Notifications are blocked for this site. Allow them in your browser's site settings, then come back here.</p></div>`;
     return `<div class="card stack-gap reminder-card">${head}
-      <p style="margin:0">${on ? '<span class="badge ok">On</span> This device gets your alerts' : 'Get your alerts on this phone or computer, even when the site is closed'}: 24 hours and 12 hours before each match, when your squad is missing, when your match changes, and when a slot frees up.</p>
+      <p style="margin:0">${on ? '<span class="badge ok">On</span> This device gets your alerts' : 'Get your alerts on this phone or computer, even when the site is closed'}: a reminder before each match (12 hours before a morning match, 10 hours before others), when your match changes, and when a slot frees up.</p>
       <div class="team-tools">${on ? '<button class="btn" data-act="push-test" type="button">Send a test notification</button><button class="btn danger" data-act="push-off" type="button">Turn off</button>' : '<button class="btn primary" data-act="push-on" type="button">Turn on notifications</button>'}</div>
       ${st.devices && !on ? `<p class="hint" style="margin:0">Notifications are on for ${st.devices} other ${st.devices === 1 ? 'device' : 'devices'} of yours.</p>` : ''}</div>`;
   }
