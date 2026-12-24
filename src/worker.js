@@ -545,8 +545,8 @@ const matchWhen = (b) => `${nice(b.date)}, ${t12(b.start_time)} – ${t12(b.end_
 const atTime = (ms) => new Date(ms + IST_OFFSET_MS).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
 
 // Runs every 15 minutes. For each team's match: one reminder before it (with the squad's state, and a nudge to ask
-// the other captain if their squad is missing), and a note 12 hours before squad changes close after the match
-// (a phone notification only, no email).
+// the other captain if their squad is missing), and nothing else. Every alert the site sends goes both by email and as a phone
+// notification (captains can turn email off for themselves).
 async function sendReminders(env) {
   await ensureDatabase(env);
   const now = istNow(), s = await getSettings(env);
@@ -561,7 +561,6 @@ async function sendReminders(env) {
     const opp = all.find((o) => o.date === b.date && o.start_time === b.start_time && o.id !== b.id);
     b.opponent = opp ? opp.team : null;
     const sent = new Set((b.sent || '').split(',')), start = matchStart(b.date, b.start_time), left = start - Date.now();
-    const raw = { date: b.date, start_time: b.start_time, end_time: b.end_time };
     const squadOk = b.squad >= MIN_SQUAD, name = matchName(b.team, b.opponent);
     // The other team has not added its squad: ask this captain to remind them, with their captain's contact.
     const oppMissing = opp && opp.squad < MIN_SQUAD;
@@ -580,11 +579,6 @@ async function sendReminders(env) {
       const hrs = Math.max(1, Math.round(left / HOUR));
       if (!after(second)) await queueAlert(env, b.captain_id, { title: `Match in ${hrs} hour${hrs === 1 ? '' : 's'}: ${name}`, body: `${matchWhen(b)} at the IISc Main Cricket Ground. ${squadLine}`, url: matchUrl(b) + (squadOk ? '' : '&squad=1'), tag: `m${b.id}` });
       mark('second');
-    }
-    const lock = squadDeadline(raw, s), toLock = lock - Date.now();
-    if (s.squad_hours > 0 && toLock > 0 && toLock <= 12 * HOUR && Date.now() > matchEnd(b.date, b.start_time, b.end_time) && !sent.has('lock')) {
-      await queueAlert(env, b.captain_id, { title: `Squad changes close soon: ${name}`, body: `Squad changes for your match on ${matchWhen(b)} close on ${atTime(lock)}. Check that it lists everyone who played.`, url: matchUrl(b) + '&squad=1', tag: `l${b.id}`, noEmail: true });
-      mark('lock');
     }
   }
   // Squad changes have closed and a squad is still missing: tell every admin (not the CEO), once per match,
@@ -622,15 +616,11 @@ async function sendReminders(env) {
 // What admins do (booking for a team, removing a team) sends nothing to anyone: it is only in the activity log and
 // the booking history.
 async function bookingAlerts(env, me, kind, b) {
-  if (isStaff(me)) return;
+  // A booking sends nothing (neither to the captain nor to the other team).
+  if (isStaff(me) || kind === 'booked') return;
   const s = await getSettings(env);
   const other = await env.DB.prepare('SELECT id, team, captain_id FROM bookings WHERE date = ? AND start_time = ? AND id != ?').bind(b.date, b.start_time, b.id || 0).first();
   const when = matchWhen(b), url = matchUrl(b);
-  if (kind === 'booked') {
-    if (b.captain_id) await queueAlert(env, b.captain_id, { title: `Booked: ${matchName(b.team, other && other.team)}`, body: `${when}. Add your squad (at least ${MIN_SQUAD} players) before the match starts.`, url: url + '&squad=1', noEmail: true });
-    if (other && other.captain_id) await queueAlert(env, other.captain_id, { title: `${b.team} will play you`, body: `Your match on ${when} is now ${matchName(other.team, b.team)}.`, url, noEmail: true });
-    return;
-  }
   // cancelled by the captain
   if (other && other.captain_id) await queueAlert(env, other.captain_id, { title: `${b.team} cancelled your match`, body: `Your match on ${when} is waiting for an opponent again.`, url });
   // A place opened up: tell captains who can still book in this cycle (not banned, under their limit, not already
