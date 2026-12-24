@@ -702,8 +702,7 @@ async function requestSquadChange(env, me, b, ids, c, reason) {
   const admins = (await env.DB.prepare(`SELECT id, email FROM users WHERE role = 'admin' AND former_at IS NULL AND email IS NOT NULL AND email != ''`).all()).results;
   const link = `${await siteOrigin(env)}${matchUrl(b)}&req=${id}`;
   const subject = `Approval needed: ${b.team}'s squad for ${nice(b.date)}`;
-  const body = `${whoName(me)} has asked to change the squad of ${b.team} for the match ${matchName(b.team, other && other.team)} on ${matchWhen(b)}. `
-    + `The match is over, so the change needs an admin's approval.\n\n`
+  const body = `${whoName(me)} has asked to change the squad of ${b.team} for the match ${matchName(b.team, other && other.team)} on ${matchWhen(b)}.\n\n`
     + `${c.added.length ? `Add: ${names(c.added)}\n` : ''}${c.removed.length ? `Remove: ${names(c.removed)}\n` : ''}\nReason given by the captain:\n${reason}\n\n`
     + `To approve or decline, open:\n${link}\n\n`
     + `Captain: this copy is for your records. You can see the decision on the match page.\n\n— IISc Main Cricket Ground booking site`;
