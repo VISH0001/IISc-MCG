@@ -545,7 +545,8 @@ const matchWhen = (b) => `${nice(b.date)}, ${t12(b.start_time)} – ${t12(b.end_
 const atTime = (ms) => new Date(ms + IST_OFFSET_MS).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
 
 // Runs every 15 minutes. For each team's match: one reminder before it (with the squad's state, and a nudge to ask
-// the other captain if their squad is missing), and a note 12 hours before squad changes close after the match.
+// the other captain if their squad is missing), and a note 12 hours before squad changes close after the match
+// (a phone notification only, no email).
 async function sendReminders(env) {
   await ensureDatabase(env);
   const now = istNow(), s = await getSettings(env);
@@ -582,7 +583,7 @@ async function sendReminders(env) {
     }
     const lock = squadDeadline(raw, s), toLock = lock - Date.now();
     if (s.squad_hours > 0 && toLock > 0 && toLock <= 12 * HOUR && Date.now() > matchEnd(b.date, b.start_time, b.end_time) && !sent.has('lock')) {
-      await queueAlert(env, b.captain_id, { title: `Squad changes close soon: ${name}`, body: `Squad changes for your match on ${matchWhen(b)} close on ${atTime(lock)}. Check that it lists everyone who played.`, url: matchUrl(b) + '&squad=1', tag: `l${b.id}` });
+      await queueAlert(env, b.captain_id, { title: `Squad changes close soon: ${name}`, body: `Squad changes for your match on ${matchWhen(b)} close on ${atTime(lock)}. Check that it lists everyone who played.`, url: matchUrl(b) + '&squad=1', tag: `l${b.id}`, noEmail: true });
       mark('lock');
     }
   }
