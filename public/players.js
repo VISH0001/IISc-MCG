@@ -241,8 +241,11 @@
 
   // The squad picker on the match page: search, tap to add, remove, register a missing player, save.
   // intro: optional HTML (already escaped) shown above the list, e.g. where a pre-filled squad came from.
-  function squadPicker(host, { bookingId, players, min, max, limit, onSaved, onClose, intro, date }) {
+  // approval: the match is over and this is a captain, so a change is sent to the admins with a reason.
+  function squadPicker(host, { bookingId, players, min, max, limit, onSaved, onClose, intro, date, approval }) {
     let chosen = players.map((p) => ({ id: p.id, name: p.name, department: p.department }));
+    const initial = new Map(players.map((p) => [p.id, p.name]));
+    if (approval) intro = `<b>The match is over, so changes need an admin's approval.</b> Make the changes, tap Save squad, and give the reason for each change. The squad stays as it is until an admin approves.${intro ? '<br>' + intro : ''}`;
     host.innerHTML = `<div class="picker-box stack-gap">
       <h3 style="margin:0">Choose your squad</h3>
       <p class="hint" style="margin:0">Search the registered players by name and tap one to add them. A squad has ${min} to ${max} players. Each player can play ${limit} ${limit === 1 ? 'match' : 'matches'} in this booking cycle.</p>
@@ -253,6 +256,7 @@
       <ul class="suggest" data-sugg hidden></ul>
       <p class="hint" style="margin:0">Not in the list? <button class="linkish" type="button" data-act="reg-open">Register a player</button> · <a href="/dashboard#players">See all players</a></p>
       <div data-reg></div>
+      <div data-reason hidden></div>
       <div class="team-tools sticky-tools"><button class="btn primary" type="button" data-act="save">Save squad</button><button class="btn" type="button" data-act="close">Close</button></div>
     </div>`;
     const $ = (s) => host.querySelector(s);
@@ -298,6 +302,33 @@
       if (act === 'close') { host.hidden = true; onClose && onClose(); return; }
       if (act === 'reg-open') { try { $('[data-reg]').innerHTML = await registerForm('Register and add to squad'); $('[data-reg] input[name="name"]').value = $('[data-q]').value; $('[data-reg] input[name="designation"]').focus(); } catch (x) { toast(x.message, true); } return; }
       if (act === 'reg-close') { $('[data-reg]').innerHTML = ''; return; }
+      if (act === 'reason-back') { $('[data-reason]').hidden = true; $('[data-reason]').innerHTML = ''; return; }
+      if (act === 'save' && approval) {
+        const ids = new Set(chosen.map((p) => p.id));
+        const added = chosen.filter((p) => !initial.has(p.id)).map((p) => p.name), removed = [...initial].filter(([id]) => !ids.has(id)).map(([, n]) => n);
+        if (!added.length && !removed.length) return toast('Nothing has changed.', true);
+        const box = $('[data-reason]');
+        box.hidden = false;
+        box.innerHTML = `<div class="notice wait stack-gap" style="margin:0">
+          <b>These changes will be sent to the admins for approval:</b>
+          <div>${added.length ? `Add: ${esc(added.join(', '))}<br>` : ''}${removed.length ? `Remove: ${esc(removed.join(', '))}` : ''}</div>
+          <label class="f">Mention the reason for each change<textarea rows="4" data-why maxlength="2000" placeholder="For example: Player A played in place of Player B, who could not come."></textarea></label>
+          <div class="team-tools"><button class="btn primary" type="button" data-act="send-approval">Send for approval</button><button class="btn" type="button" data-act="reason-back">Back</button></div>
+        </div>`;
+        box.querySelector('[data-why]').focus();
+        return;
+      }
+      if (act === 'send-approval') {
+        const why = $('[data-why]').value.trim();
+        if (why.length < 3) return toast('Mention the reason for each change.', true);
+        b.disabled = true;
+        try {
+          const r = await api(`/api/bookings/${bookingId}/squad`, { method: 'PUT', body: { player_ids: chosen.map((p) => p.id), reason: why } });
+          toast(r.unchanged ? 'Nothing has changed.' : r.emailed ? 'Sent to the admins for approval' : 'Sent for approval. The email to the admins could not be sent, but they can see it on the site.');
+          onSaved && onSaved();
+        } catch (x) { toast(x.message, true); } finally { if (b.isConnected) b.disabled = false; }
+        return;
+      }
       if (act === 'save') {
         b.disabled = true;
         try {

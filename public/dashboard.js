@@ -602,12 +602,18 @@
   // ---------- staff: squads still missing ----------
   const squads = {
     async load() {
-      const r = await api('/api/squads/pending');
+      const [r, q] = await Promise.all([api('/api/squads/pending'), api('/api/squad-requests?status=pending')]);
+      // Squad changes captains asked for after their match, waiting for an admin.
+      const asks = q.requests.map((x) => `<li class="item half"><div class="main"><b>${esc(x.team)} vs ${esc(x.opponent || 'Open')}</b>
+          <span class="sub">${esc(dayTime(x.date, x.start, x.end))} · asked by ${esc(x.who || 'the captain')} ${esc(stamp(x.at))}</span>
+          <span class="sub" style="display:block">${x.added.length ? `Add: ${esc(x.added.map((p) => p.name).join(', '))}` : ''}${x.added.length && x.removed.length ? ' · ' : ''}${x.removed.length ? `Remove: ${esc(x.removed.map((p) => p.name).join(', '))}` : ''}</span></div>
+          <div class="acts"><a class="btn small primary" href="${esc(matchUrl(x.date, x.start))}&req=${x.id}">Review</a></div></li>`).join('');
       const items = r.pending.map((b) => `<li class="item half"><div class="main"><b>${esc(b.team)} vs ${esc(b.opponent || 'Open')}</b>
           <span class="sub">${esc(dayTime(b.date, b.start, b.end))} · ${b.squad ? `${b.squad} players so far` : 'no squad yet'}</span>
           <span class="sub" style="display:block">${b.captain ? `Captain ${esc(b.captain)} · ${b.devices ? `<span class="badge ok">Reminders on</span>` : '<span class="badge">Reminders off</span>'}` : 'Added by admin'}</span></div>
           <div class="acts"><a class="btn small" href="${esc(matchUrl(b.date, b.start))}">Match</a></div></li>`).join('');
-      return `<h2>Squads</h2><p class="hint">Upcoming matches where a team has not added at least ${r.min_squad} players yet, soonest first. Captains who turn on reminders get them on their phone before the match. Nothing for admins to send.</p>
+      return `${asks ? `<h2>Squad changes to approve</h2><p class="hint">Captains asked for these changes after their match. Open one to approve or decline it.</p><ul class="list">${asks}</ul>` : ''}
+        <h2>Squads</h2><p class="hint">Upcoming matches where a team has not added at least ${r.min_squad} players yet, soonest first. Captains who turn on reminders get them on their phone before the match. Nothing for admins to send.</p>
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">Every upcoming match has a full squad.</p>'}`;
     },
   };

@@ -404,3 +404,11 @@ input[readonly] { background: var(--soft); color: var(--mute); }
 .vis-bar i { display: block; height: 100%; background: var(--field2); border-radius: 5px; }
 .vis-num { flex: none; min-width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
 .visit-count { text-align: center; color: var(--mute); font-size: .9rem; margin: 18px 0 4px; font-variant-numeric: tabular-nums; }
+
+/* Squad change requests (match page) */
+.req-list { margin: 0 0 14px; }
+.req-card.focus { box-shadow: 0 0 0 2px var(--field2); }
+.req-reason { margin: 0; white-space: pre-wrap; }
+.badge.due { background: #fdf1d8; color: #7a5200; }
+.badge.bad { background: var(--red); color: #fff; }
+.badge.muted { background: var(--soft); color: var(--mute); }

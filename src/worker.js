@@ -91,6 +91,13 @@ const SCHEMA = [
      action TEXT NOT NULL, changes TEXT NOT NULL DEFAULT '[]')`,
   `CREATE INDEX IF NOT EXISTS user_history_by_user ON user_history (user_id, id)`,
   // Every time a squad is saved: who, when, who was added or removed, and the full squad after the save.
+  // A captain's squad change after the match has ended waits here for an admin's approval. players: the squad asked
+  // for; before: the squad when asked; added / removed: [{id, name}]; status: pending, approved, declined or replaced
+  // (the captain asked again before a decision).
+  `CREATE TABLE IF NOT EXISTS squad_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, booking_id INTEGER NOT NULL, at INTEGER NOT NULL,
+     user_id INTEGER, who TEXT, team TEXT, players TEXT NOT NULL, before TEXT NOT NULL, added TEXT NOT NULL, removed TEXT NOT NULL,
+     reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', decided_at INTEGER, decided_by INTEGER, decided_who TEXT, decline_reason TEXT,
+     emailed INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS squad_history (
      id INTEGER PRIMARY KEY AUTOINCREMENT, booking_id INTEGER NOT NULL, at INTEGER NOT NULL, user_id INTEGER, who TEXT, role TEXT,
      team TEXT NOT NULL, added TEXT NOT NULL DEFAULT '[]', removed TEXT NOT NULL DEFAULT '[]', players TEXT NOT NULL DEFAULT '[]')`,
@@ -392,12 +399,13 @@ const SQUAD_SIZE = '(SELECT COUNT(*) FROM squad_players sp WHERE sp.booking_id =
 // Optional: SMTP_HOST (default smtp.gmail.com), SMTP_PORT (default 465), SMTP_FROM_NAME.
 const emailReady = (env) => !!(env.SMTP_USER && env.SMTP_PASS);
 const mimeWord = (v) => (/^[\x20-\x7e]*$/.test(v) ? v : `=?UTF-8?B?${b64e(enc.encode(v))}?=`);
-function emailMessage(env, to, subject, body) {
+function emailMessage(env, to, subject, body, cc = []) {
   const from = String(env.SMTP_USER).trim();
   const wrap = (x) => x.replace(/.{1,76}/g, '$&\r\n');
   return [
     `From: ${mimeWord(env.SMTP_FROM_NAME || 'IISc Main Cricket Ground')} <${from}>`,
-    `To: <${to}>`,
+    `To: ${[].concat(to).map((x) => `<${x}>`).join(', ')}`,
+    ...(cc.length ? [`Cc: ${cc.map((x) => `<${x}>`).join(', ')}`] : []),
     `Subject: ${mimeWord(subject)}`,
     `Date: ${new Date().toUTCString().replace('GMT', '+0000')}`,
     `Message-ID: <${crypto.randomUUID()}@${from.split('@')[1] || 'mcg'}>`,
@@ -439,13 +447,20 @@ async function smtpSession(env) {
     await step('AUTH PLAIN ' + b64e(enc.encode(`\0${env.SMTP_USER}\0${env.SMTP_PASS}`)), [235], 'The email login was refused: check SMTP_USER and the app password in SMTP_PASS');
   } catch (e) { close(); throw e; }
   return {
-    async send(to, subject, body) {
-      if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to)) throw new Error('Bad email address.');
+    // to: one address, or a list; cc: a list. With several recipients, one refused address does not stop the
+    // others (the email fails only if every address is refused).
+    async send(to, subject, body, cc = []) {
+      const all = [...[].concat(to), ...cc];
+      if (!all.length || all.some((x) => !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(x))) throw new Error('Bad email address.');
       try {
         await step(`MAIL FROM:<${String(env.SMTP_USER).trim()}>`, [250], 'The sender was refused');
-        await step(`RCPT TO:<${to}>`, [250, 251], 'The recipient was refused');
+        let accepted = 0, refusal = null;
+        for (const x of all) {
+          try { await step(`RCPT TO:<${x}>`, [250, 251], 'The recipient was refused'); accepted++; } catch (e) { if (!e.smtp || all.length === 1) throw e; refusal = e; }
+        }
+        if (!accepted) throw refusal;
         await step('DATA', [354], 'The mail server refused the message');
-        await step(emailMessage(env, to, subject, body) + '\r\n.', [250], 'The mail server refused the message');
+        await step(emailMessage(env, to, subject, body, cc) + '\r\n.', [250], 'The mail server refused the message');
       } catch (e) {
         if (e.smtp) { try { await step('RSET', [250], 'Reset refused'); } catch { this.broken = true; } } else this.broken = true;
         throw e;
@@ -454,9 +469,9 @@ async function smtpSession(env) {
     close,
   };
 }
-async function sendEmail(env, to, subject, body) {
+async function sendEmail(env, to, subject, body, cc = []) {
   const m = await smtpSession(env);
-  try { await m.send(to, subject, body); } finally { m.close(); }
+  try { await m.send(to, subject, body, cc); } finally { m.close(); }
 }
 async function noteEmail(env, ok, error = '') {
   const key = ok ? 'email_last_ok' : 'email_last_error';
@@ -610,6 +625,99 @@ async function sendReminders(env) {
     env.DB.prepare('DELETE FROM login_codes WHERE expires_at < ? AND fallback_until < ?').bind(Date.now() - 86400000, Date.now() - 86400000),
   ]);
   return deliverAlerts(env, 35);
+}
+
+// ---------- squads ----------
+// Checks a squad before it is saved (or sent for approval). Admins skip the profile and membership checks.
+// Returns the players' names, the squad as it is, and what would change.
+async function checkSquad(env, me, b, s, ids) {
+  if (ids.length < MIN_SQUAD) fail(400, `Please choose at least ${MIN_SQUAD} players. You have ${ids.length}.`);
+  if (ids.length > MAX_SQUAD) fail(400, `A squad can have at most ${MAX_SQUAD} players.`);
+  const ph = ids.map(() => '?').join(',');
+  const [{ results: found }, counts, bans, { results: other }, { results: before }] = await Promise.all([
+    env.DB.prepare(`SELECT id, name, designation, member_doc, member_until, verified_until, verify_asked_at, former_at FROM players WHERE id IN (${ph})`).bind(...ids).all(),
+    playedCounts(env, s, b.id),
+    playerBans(env, b.date),
+    env.DB.prepare(`SELECT sp.player_id FROM squad_players sp JOIN bookings o ON o.id = sp.booking_id WHERE o.date = ? AND o.start_time = ? AND o.id != ?`).bind(b.date, b.start_time, b.id).all(),
+    env.DB.prepare('SELECT p.id, p.name FROM squad_players sp JOIN players p ON p.id = sp.player_id WHERE sp.booking_id = ?').bind(b.id).all(),
+  ]);
+  if (found.length !== ids.length) fail(400, 'Some of these players are no longer registered. Please refresh and try again.');
+  const name = Object.fromEntries(found.map((p) => [p.id, p.name]));
+  // Players being added (not those already in this squad): former players must be brought back first, and
+  // players asked to confirm their profile must have done so (admins may still add them).
+  const inSquad = new Set(before.map((p) => p.id));
+  const gone = found.filter((p) => p.former_at && !inSquad.has(p.id)).map((p) => p.name);
+  if (gone.length) fail(400, `${gone.join(', ')} ${gone.length === 1 ? 'is a former player' : 'are former players'} (no match in 6 months). Register them again with the same email to bring them back.`);
+  if (!isStaff(me)) {
+    const unconfirmed = found.filter((p) => !inSquad.has(p.id) && needsVerify(p, b.date)).map((p) => p.name);
+    if (unconfirmed.length) fail(400, `${unconfirmed.join(', ')} must confirm ${unconfirmed.length === 1 ? 'their profile' : 'their profiles'} before ${unconfirmed.length === 1 ? 'they can' : 'they can'} be added: search for them in the squad picker and tap their name to update it.`);
+    const lapsed = found.filter((p) => !memberOk(p, b.date)).map((p) => p.name);
+    if (lapsed.length) fail(400, `The Gymkhana membership of ${lapsed.join(', ')} (RA / Postdoc etc.) needs updating before ${lapsed.length === 1 ? 'they can' : 'they can'} play: search for them in the squad picker and tap their name to upload it.`);
+  }
+  const otherSet = new Set(other.map((r) => r.player_id));
+  const limitApplies = inCycle(b.date, s);
+  for (const id of ids) {
+    if (bans[id]) fail(400, `${name[id]} is ${banText(bans[id])}`);
+    if (otherSet.has(id)) fail(400, `${name[id]} is already in the other team's squad for this match.`);
+    if (limitApplies && (counts[id] || 0) >= s.player_limit) fail(409, `${name[id]} has already been in ${counts[id]} ${counts[id] === 1 ? 'match' : 'matches'} this cycle, which is the limit (${s.player_limit}).`);
+  }
+  const added = ids.filter((id) => !inSquad.has(id)).map((id) => ({ id, name: name[id] }));
+  const now2 = new Set(ids), removed = before.filter((p) => !now2.has(p.id)).map((p) => ({ id: p.id, name: p.name }));
+  return { name, before, added, removed };
+}
+// Saves a squad that checkSquad passed. by: who the squad history names (and their role), when not the person saving.
+async function applySquad(env, me, b, s, ids, c, by = null, action = 'Saved squad') {
+  const { name, before } = c;
+  // Replace the squad. Each insert re-checks the player limit, in case another captain added the same player a moment ago.
+  const r = cycleRange(s), at = Date.now(), limitApplies = inCycle(b.date, s);
+  const res = await env.DB.batch([
+    env.DB.prepare('DELETE FROM squad_players WHERE booking_id = ?').bind(b.id),
+    ...ids.map((id, i) => env.DB.prepare(`INSERT INTO squad_players (booking_id, player_id, pos, added_at)
+      SELECT ?1, ?2, ?3, ?4 WHERE ?5 = 0 OR (SELECT COUNT(*) FROM squad_players sp JOIN bookings bb ON bb.id = sp.booking_id
+        WHERE sp.player_id = ?2 AND sp.booking_id != ?1 AND bb.date BETWEEN ?6 AND ?7) < ?8`)
+      .bind(b.id, id, i, at, limitApplies ? 1 : 0, r.from, r.to, s.player_limit)),
+  ]);
+  const missed = ids.filter((_, i) => !res[i + 1].meta.changes).map((id) => name[id]);
+  const was = new Set(before.map((p) => p.id)), now2 = new Set(ids);
+  const added = ids.filter((id) => !was.has(id)).map((id) => name[id]), removed = before.filter((p) => !now2.has(p.id)).map((p) => p.name);
+  const kept = ids.filter((_, i) => res[i + 1].meta.changes).map((id) => name[id]);
+  await env.DB.prepare('INSERT INTO squad_history (booking_id, at, user_id, who, role, team, added, removed, players) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(b.id, Date.now(), me.id, by ? by.who : whoName(me), by ? by.role : me.role, b.team, JSON.stringify(added.filter((n) => !missed.includes(n))), JSON.stringify(removed), JSON.stringify(kept)).run();
+  await act(env, me, action, `${b.team} · ${when(b.date, b.start_time)} · ${ids.length - missed.length} players${added.length ? ` · added ${added.join(', ')}` : ''}${removed.length ? ` · removed ${removed.join(', ')}` : ''}`);
+  // An admin's change to a squad sends nothing: it is in the activity log and the squad history.
+  if (missed.length) fail(409, `Saved, but ${missed.join(', ')} just reached the match limit and ${missed.length === 1 ? 'was' : 'were'} left out.`);
+  return { ok: true };
+}
+// A captain's change after the match: stored for approval (replacing one still waiting), and emailed to every admin
+// (not the main admin) with the captain in Cc, listing the changes and the reason, with a link to the match page.
+async function requestSquadChange(env, me, b, ids, c, reason) {
+  const at = Date.now();
+  await env.DB.prepare(`UPDATE squad_requests SET status = 'replaced', decided_at = ? WHERE booking_id = ? AND status = 'pending'`).bind(at, b.id).run();
+  const r = await env.DB.prepare(`INSERT INTO squad_requests (booking_id, at, user_id, who, team, players, before, added, removed, reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(b.id, at, me.id, whoName(me), b.team, JSON.stringify(ids), JSON.stringify(c.before.map((p) => p.id)), JSON.stringify(c.added), JSON.stringify(c.removed), reason).run();
+  const id = r.meta.last_row_id, names = (l) => l.map((p) => p.name).join(', ');
+  await act(env, me, 'Asked to change squad after the match', `${b.team} · ${when(b.date, b.start_time)}${c.added.length ? ` · add ${names(c.added)}` : ''}${c.removed.length ? ` · remove ${names(c.removed)}` : ''} · reason: ${reason}`);
+  const other = await env.DB.prepare('SELECT team FROM bookings WHERE date = ? AND start_time = ? AND id != ?').bind(b.date, b.start_time, b.id).first();
+  const admins = (await env.DB.prepare(`SELECT id, email FROM users WHERE role = 'admin' AND former_at IS NULL AND email IS NOT NULL AND email != ''`).all()).results;
+  const link = `${await siteOrigin(env)}${matchUrl(b)}&req=${id}`;
+  const subject = `Approval needed: ${b.team}'s squad for ${nice(b.date)}`;
+  const body = `${whoName(me)} has asked to change the squad of ${b.team} for the match ${matchName(b.team, other && other.team)} on ${matchWhen(b)}. `
+    + `The match is over, so the change needs an admin's approval.\n\n`
+    + `${c.added.length ? `Add: ${names(c.added)}\n` : ''}${c.removed.length ? `Remove: ${names(c.removed)}\n` : ''}\nReason given by the captain:\n${reason}\n\n`
+    + `To approve or decline, open:\n${link}\n\n`
+    + `Captain: this copy is for your records. You can see the decision on the match page.\n\n— IISc Main Cricket Ground booking site`;
+  let emailed = false;
+  if (admins.length && emailReady(env)) {
+    try { await sendEmail(env, admins.map((a) => a.email), subject, body, me.email ? [me.email] : []); emailed = true; await noteEmail(env, true); }
+    catch (e) { await noteEmail(env, false, e.message); }
+  }
+  if (emailed) {
+    await env.DB.prepare('UPDATE squad_requests SET emailed = 1 WHERE id = ?').bind(id).run();
+    // The admins' phones too (the same alert as the email).
+    for (const a of admins) await queueAlert(env, a.id, { title: subject, body: `${whoName(me)}: ${c.added.length ? `add ${names(c.added)}` : ''}${c.added.length && c.removed.length ? '; ' : ''}${c.removed.length ? `remove ${names(c.removed)}` : ''}. Tap to approve or decline.`, url: `${matchUrl(b)}&req=${id}`, tag: `q${id}`, noEmail: true });
+  }
+  return { ok: true, pending: true, request_id: id, emailed };
 }
 
 // Booking changes by captains: tell the captains involved, and tell other captains when a place opens up.
@@ -2101,64 +2209,90 @@ async function api(request, env, url, ctx = {}) {
   }
 
   // --- squads: chosen from registered players ---
+  // Captains change their squad freely until the match ends. After that (until squad changes close), a change waits
+  // for an admin's approval: the captain gives a reason, and the admins get an email (the captain in Cc) with a link.
   if ((m = path.match(/^\/api\/bookings\/(\d+)\/squad$/)) && method === 'PUT') {
     needUser();
     const b = await env.DB.prepare('SELECT * FROM bookings WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That booking no longer exists.');
     const s = await getSettings(env);
+    let approval = false;
     if (!isStaff(me)) {
       if (b.captain_id !== me.id) fail(403, 'You can only change your own squad.');
       if (Date.now() >= squadDeadline(b, s)) fail(403, `Squad changes closed ${s.squad_hours} hour${s.squad_hours === 1 ? '' : 's'} after the match. Please contact an admin.`);
+      approval = Date.now() >= matchEnd(b.date, b.start_time, b.end_time);
     }
     const body = await readBody(request);
     const ids = Array.isArray(body.player_ids) ? [...new Set(body.player_ids.map(Number))].filter((x) => Number.isInteger(x) && x > 0) : [];
-    if (ids.length < MIN_SQUAD) fail(400, `Please choose at least ${MIN_SQUAD} players. You have ${ids.length}.`);
-    if (ids.length > MAX_SQUAD) fail(400, `A squad can have at most ${MAX_SQUAD} players.`);
-    const ph = ids.map(() => '?').join(',');
-    const [{ results: found }, counts, bans, { results: other }, { results: before }] = await Promise.all([
-      env.DB.prepare(`SELECT id, name, designation, member_doc, member_until, verified_until, verify_asked_at, former_at FROM players WHERE id IN (${ph})`).bind(...ids).all(),
-      playedCounts(env, s, b.id),
-      playerBans(env, b.date),
-      env.DB.prepare(`SELECT sp.player_id FROM squad_players sp JOIN bookings o ON o.id = sp.booking_id WHERE o.date = ? AND o.start_time = ? AND o.id != ?`).bind(b.date, b.start_time, b.id).all(),
-      env.DB.prepare('SELECT p.id, p.name FROM squad_players sp JOIN players p ON p.id = sp.player_id WHERE sp.booking_id = ?').bind(b.id).all(),
-    ]);
-    if (found.length !== ids.length) fail(400, 'Some of these players are no longer registered. Please refresh and try again.');
-    const name = Object.fromEntries(found.map((p) => [p.id, p.name]));
-    // Players being added (not those already in this squad): former players must be brought back first, and
-    // players asked to confirm their profile must have done so (admins may still add them).
-    const inSquad = new Set(before.map((p) => p.id));
-    const gone = found.filter((p) => p.former_at && !inSquad.has(p.id)).map((p) => p.name);
-    if (gone.length) fail(400, `${gone.join(', ')} ${gone.length === 1 ? 'is a former player' : 'are former players'} (no match in 6 months). Register them again with the same email to bring them back.`);
-    if (!isStaff(me)) {
-      const unconfirmed = found.filter((p) => !inSquad.has(p.id) && needsVerify(p, b.date)).map((p) => p.name);
-      if (unconfirmed.length) fail(400, `${unconfirmed.join(', ')} must confirm ${unconfirmed.length === 1 ? 'their profile' : 'their profiles'} before ${unconfirmed.length === 1 ? 'they can' : 'they can'} be added: search for them in the squad picker and tap their name to update it.`);
-      const lapsed = found.filter((p) => !memberOk(p, b.date)).map((p) => p.name);
-      if (lapsed.length) fail(400, `The Gymkhana membership of ${lapsed.join(', ')} (RA / Postdoc etc.) needs updating before ${lapsed.length === 1 ? 'they can' : 'they can'} play: search for them in the squad picker and tap their name to upload it.`);
+    const c = await checkSquad(env, me, b, s, ids);
+    if (approval) {
+      if (!c.added.length && !c.removed.length) return json({ ok: true, unchanged: true });
+      const reason = String(body.reason ?? '').trim();
+      if (reason.length < 3) fail(400, 'Mention the reason for each change.', { need_reason: true });
+      if (reason.length > 2000) fail(400, 'Please keep the reasons under 2000 characters.');
+      return json(await requestSquadChange(env, me, b, ids, c, reason));
     }
-    const otherSet = new Set(other.map((r) => r.player_id));
-    const limitApplies = inCycle(b.date, s);
-    for (const id of ids) {
-      if (bans[id]) fail(400, `${name[id]} is ${banText(bans[id])}`);
-      if (otherSet.has(id)) fail(400, `${name[id]} is already in the other team's squad for this match.`);
-      if (limitApplies && (counts[id] || 0) >= s.player_limit) fail(409, `${name[id]} has already been in ${counts[id]} ${counts[id] === 1 ? 'match' : 'matches'} this cycle, which is the limit (${s.player_limit}).`);
+    return json(await applySquad(env, me, b, s, ids, c));
+  }
+
+  // --- squad changes waiting for approval ---
+  // ?date=&start=: the requests for one match (admins see both teams', a captain their own team's).
+  // ?status=pending: every request waiting for a decision (admins).
+  if (path === '/api/squad-requests' && method === 'GET') {
+    needUser();
+    const staff = isStaff(me);
+    const cols = `q.id, q.booking_id, q.at, q.who, q.team, q.added, q.removed, q.reason, q.status, q.decided_at, q.decided_who, q.decline_reason, q.emailed,
+      b.date, b.start_time, b.end_time, b.captain_id, (SELECT o.team FROM bookings o WHERE o.date = b.date AND o.start_time = b.start_time AND o.id != b.id) AS opponent`;
+    let rows;
+    if (url.searchParams.get('status') === 'pending') {
+      needStaff();
+      rows = (await env.DB.prepare(`SELECT ${cols} FROM squad_requests q JOIN bookings b ON b.id = q.booking_id WHERE q.status = 'pending' ORDER BY q.id LIMIT 200`).all()).results;
+    } else {
+      const date = url.searchParams.get('date'), start = url.searchParams.get('start');
+      if (!isDate(date) || !isTime(start)) fail(400, 'Match not found.');
+      rows = (await env.DB.prepare(`SELECT ${cols} FROM squad_requests q JOIN bookings b ON b.id = q.booking_id
+          WHERE b.date = ? AND b.start_time = ? ${staff ? '' : 'AND b.captain_id = ?'} ORDER BY q.id DESC LIMIT 30`).bind(date, start, ...(staff ? [] : [me.id])).all()).results;
     }
-    // Replace the squad. Each insert re-checks the player limit, in case another captain added the same player a moment ago.
-    const r = cycleRange(s), at = Date.now();
-    const res = await env.DB.batch([
-      env.DB.prepare('DELETE FROM squad_players WHERE booking_id = ?').bind(b.id),
-      ...ids.map((id, i) => env.DB.prepare(`INSERT INTO squad_players (booking_id, player_id, pos, added_at)
-        SELECT ?1, ?2, ?3, ?4 WHERE ?5 = 0 OR (SELECT COUNT(*) FROM squad_players sp JOIN bookings bb ON bb.id = sp.booking_id
-          WHERE sp.player_id = ?2 AND sp.booking_id != ?1 AND bb.date BETWEEN ?6 AND ?7) < ?8`)
-        .bind(b.id, id, i, at, limitApplies ? 1 : 0, r.from, r.to, s.player_limit)),
-    ]);
-    const missed = ids.filter((_, i) => !res[i + 1].meta.changes).map((id) => name[id]);
-    const was = new Set(before.map((p) => p.id)), now2 = new Set(ids);
-    const added = ids.filter((id) => !was.has(id)).map((id) => name[id]), removed = before.filter((p) => !now2.has(p.id)).map((p) => p.name);
-    const kept = ids.filter((_, i) => res[i + 1].meta.changes).map((id) => name[id]);
-    await env.DB.prepare('INSERT INTO squad_history (booking_id, at, user_id, who, role, team, added, removed, players) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(b.id, Date.now(), me.id, whoName(me), me.role, b.team, JSON.stringify(added.filter((n) => !missed.includes(n))), JSON.stringify(removed), JSON.stringify(kept)).run();
-    await act(env, me, 'Saved squad', `${b.team} · ${when(b.date, b.start_time)} · ${ids.length - missed.length} players${added.length ? ` · added ${added.join(', ')}` : ''}${removed.length ? ` · removed ${removed.join(', ')}` : ''}`);
-    // An admin's change to a squad sends nothing: it is in the activity log and the squad history.
-    if (missed.length) fail(409, `Saved, but ${missed.join(', ')} just reached the match limit and ${missed.length === 1 ? 'was' : 'were'} left out.`);
+    return json({ requests: rows.map((q) => ({ id: q.id, booking_id: q.booking_id, at: q.at, who: q.who, team: q.team, opponent: q.opponent,
+      date: q.date, start: q.start_time, end: q.end_time, added: JSON.parse(q.added), removed: JSON.parse(q.removed), reason: q.reason,
+      status: q.status, decided_at: q.decided_at, decided_who: q.decided_who, decline_reason: q.decline_reason,
+      can_decide: staff && q.status === 'pending', ...(staff ? { emailed: !!q.emailed } : {}) })) });
+  }
+  if ((m = path.match(/^\/api\/squad-requests\/(\d+)\/(approve|decline)$/)) && method === 'POST') {
+    needStaff();
+    const q = await env.DB.prepare('SELECT * FROM squad_requests WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That request no longer exists.');
+    const done = { approved: 'approved', declined: 'declined', replaced: 'replaced by a newer request from the captain' };
+    if (q.status !== 'pending') fail(409, `This request has already been ${done[q.status] || q.status}${q.decided_who && q.status !== 'replaced' ? ` by ${q.decided_who}` : ''}.`);
+    const b = await env.DB.prepare('SELECT * FROM bookings WHERE id = ?').bind(q.booking_id).first();
+    const body = await readBody(request), at = Date.now();
+    const whenText = b ? `${b.team} · ${when(b.date, b.start_time)}` : q.team;
+    if (m[2] === 'decline') {
+      const reason = String(body.reason ?? '').trim();
+      if (reason.length < 3) fail(400, 'Please give the reason for declining.');
+      if (reason.length > 2000) fail(400, 'Please keep the reason under 2000 characters.');
+      const r = await env.DB.prepare(`UPDATE squad_requests SET status = 'declined', decided_at = ?, decided_by = ?, decided_who = ?, decline_reason = ? WHERE id = ? AND status = 'pending'`)
+        .bind(at, me.id, whoName(me), reason, q.id).run();
+      if (!r.meta.changes) fail(409, 'Someone else has just decided this request. Please refresh.');
+      await act(env, me, 'Declined squad change', `${whenText} · asked by ${q.who} · reason: ${reason}`);
+      return json({ ok: true });
+    }
+    if (!b) fail(404, 'That booking no longer exists, so the change cannot be made.');
+    const s = await getSettings(env);
+    // The squad as it is now, with the asked-for change: the squad asked for if nothing else changed meanwhile,
+    // otherwise the additions and removals applied to the squad as it is now.
+    const cur = (await env.DB.prepare('SELECT player_id FROM squad_players WHERE booking_id = ? ORDER BY pos').bind(b.id).all()).results.map((r) => r.player_id);
+    const was = JSON.parse(q.before), asked = JSON.parse(q.players);
+    const same = cur.length === was.length && cur.every((id) => was.includes(id));
+    let ids = asked;
+    if (!same) {
+      const rm = new Set(JSON.parse(q.removed).map((p) => p.id));
+      ids = cur.filter((id) => !rm.has(id));
+      for (const p of JSON.parse(q.added)) if (!ids.includes(p.id)) ids.push(p.id);
+    }
+    const c = await checkSquad(env, me, b, s, ids);
+    const r = await env.DB.prepare(`UPDATE squad_requests SET status = 'approved', decided_at = ?, decided_by = ?, decided_who = ? WHERE id = ? AND status = 'pending'`)
+      .bind(at, me.id, whoName(me), q.id).run();
+    if (!r.meta.changes) fail(409, 'Someone else has just decided this request. Please refresh.');
+    await applySquad(env, me, b, s, ids, c, { who: `${q.who}, approved by ${whoName(me)}`, role: 'captain' }, 'Approved squad change');
     return json({ ok: true });
   }
 
@@ -2197,6 +2331,8 @@ async function api(request, env, url, ctx = {}) {
         t.booking_id = b.id;
         t.cancel_deadline = cancelDeadline(b, s);
         t.can_edit_squad = staff ? true : Date.now() < t.squad_deadline;
+        // A captain's changes after the match ends need an admin's approval.
+        t.needs_approval = !staff && Date.now() >= matchEnd(b.date, b.start_time, b.end_time);
         t.can_cancel = staff ? true : Date.now() < t.cancel_deadline && Date.now() < startMs;
       }
       if (staff) { t.captain = b.captain_name || b.captain_email || null; t.phone = b.captain_phone || null; }
@@ -2236,7 +2372,7 @@ async function api(request, env, url, ctx = {}) {
         }),
       };
     }
-    return json({ date, start, end: base.end_time, label: base.label, start_ms: startMs, server_ms: Date.now(),
+    return json({ date, start, end: base.end_time, label: base.label, start_ms: startMs, end_ms: matchEnd(date, start, base.end_time), server_ms: Date.now(),
       teams_per_slot: TEAMS_PER_SLOT, min_squad: MIN_SQUAD, max_squad: MAX_SQUAD, player_limit: s.player_limit,
       cancel_hours: s.cancel_hours, squad_hours: s.squad_hours, teams, viewer: me && me.confirmed ? me.role : null });
   }
