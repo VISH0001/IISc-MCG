@@ -1094,6 +1094,16 @@ async function membershipApprovalEmail(env, p, mem, me) {
   if (ok) for (const a of admins) await queueAlert(env, a.id, { title: subject, body: `Valid until ${nice(mem.until)} (as entered). Tap to check and approve.`, url: '/dashboard#players', tag: `g${p.id}`, noEmail: true });
   return ok;
 }
+// A captain's own player record that needs updating: their 6-monthly confirmation (or they were picked to confirm),
+// or, for RA / Postdoc etc., a Gymkhana membership that is not valid (and none is waiting for approval). Such a
+// captain cannot book: they are logged out, and update the record as part of logging in (their login code confirms it).
+async function ownUpdate(env, user, date) {
+  if (!user || user.role !== 'captain' || !user.player_id) return null;
+  const p = await env.DB.prepare('SELECT * FROM players WHERE id = ?').bind(user.player_id).first();
+  if (!p) return null;
+  const verify = needsVerify(p, date), member = p.designation === 'ra' && !memberOk(p, date) && !p.member_pending_at;
+  return verify || member ? { verify, member, player: p } : null;
+}
 // How a captain sees an RA's membership: waiting for approval, or why the last upload was declined.
 const memberWhy = (p) => p.member_pending_at ? 'Gymkhana membership waiting for an admin\'s approval'
   : p.member_declined ? `Gymkhana membership upload declined: ${p.member_declined}` : null;
@@ -1352,6 +1362,13 @@ async function api(request, env, url, ctx = {}) {
   const mainAdmin = () => env.DB.prepare(`SELECT * FROM users WHERE role = 'ceo' ORDER BY id LIMIT 1`).first();
   // A captain sign-up still waiting for an admin.
   const pendingInfo = (u) => ({ pending: true, team: u.team, since: u.pending_at });
+  // What the login page shows a captain whose own player record needs updating: the record and the departments.
+  const updateInfo = async (upd) => {
+    const p = upd.player;
+    return { update_profile: true, verify: upd.verify, member: upd.member, email: p.email, departments: await departmentNames(env),
+      player: { name: p.name, department: p.department, email: p.email, phone: p.phone, designation: p.designation, id_type: p.id_type, id_number: p.id_number,
+        member_until: p.member_until, member_doc: !!p.member_doc, member_pending: !!p.member_pending_at } };
+  };
   // The logins that use an email, and the ways it can log in.
   const loginsFor = async (mail) => {
     const { results } = await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ? ORDER BY id').bind(mail).all();
@@ -1440,10 +1457,12 @@ async function api(request, env, url, ctx = {}) {
     }
     await env.DB.prepare('DELETE FROM email_logins WHERE email = ?').bind(mail).run();
     const { roles, captain, pending } = await loginsFor(mail);
-    if (roles.length === 1 && captain) return loggedIn(captain, body, keys);
+    const upd = captain && await ownUpdate(env, captain, now.date);
+    if (roles.length === 1 && captain && !upd) return loggedIn(captain, body, keys);
     if (roles.length === 1 && pending) return json(pendingInfo(pending));
     const token = hex(crypto.getRandomValues(new Uint8Array(32)));
     await env.DB.prepare('INSERT INTO email_tickets (token_hash, email, expires_at) VALUES (?, ?, ?)').bind(await sha256(token), mail, Date.now() + 30 * 60000).run();
+    if (roles.length === 1 && upd) return json({ ticket: token, ...(await updateInfo(upd)) });
     if (roles.length === 1) return json({ ticket: token, ...(await signupInfo(mail)) });
     return json({ ticket: token, choose: roles, captain_registered: !!captain, captain_pending: !!pending });
   }
@@ -1465,8 +1484,42 @@ async function api(request, env, url, ctx = {}) {
       }
       return loggedIn(a, body, keys, t.hash);
     }
-    if (captain) return loggedIn(captain, body, keys, t.hash);
+    if (captain) {
+      const upd = await ownUpdate(env, captain, now.date);
+      return upd ? json({ ticket: body.ticket, ...(await updateInfo(upd)) }) : loggedIn(captain, body, keys, t.hash);
+    }
     return json({ ticket: body.ticket, ...(await signupInfo(t.email)) });
+  }
+  // A captain updating their own player record while logging in (it needed updating): the code they just entered
+  // confirms the details (for about 6 months). A new Gymkhana membership waits for an admin's approval, as always.
+  if (path === '/api/auth/update-profile' && method === 'POST') {
+    const body = await readBody(request, 6000000);
+    const t = await ticketFrom(body);
+    const keys = ['u:' + t.email];
+    const { captain } = await loginsFor(t.email);
+    if (!captain) fail(400, 'This page has timed out. Please enter your email again.', { restart: true });
+    const upd = await ownUpdate(env, captain, now.date);
+    if (!upd) return loggedIn(captain, body, keys, t.hash);
+    const old = upd.player;
+    if (/alumni/i.test(t.email)) fail(400, ALUMNI_MSG);
+    const f = await playerFields(env, { ...body, email: t.email });
+    if (f.designation === 'ra' && old.id_type === 'gymkhana') f.id_number = old.id_number || '';
+    const mem = f.designation === 'ra' ? membershipInput(body, !(old.designation === 'ra' && (memberOk(old, now.date) || old.member_pending_at))) : null;
+    const dupMsg = await duplicatePlayer(env, f, old.id);
+    if (dupMsg) fail(409, `${dupMsg} If that is you, please ask an admin to correct the player record.`);
+    const until = NEEDS_CODE.has(f.designation) ? await verifiedUntil(env) : null;
+    try {
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE players SET name = ?, department = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ?, verified_until = ?, verify_asked_at = NULL WHERE id = ?`)
+          .bind(f.name, f.department, f.phone, f.designation, f.id_type, f.id_number, Date.now(), until, old.id),
+        env.DB.prepare('UPDATE users SET name = ?, phone = ? WHERE id = ?').bind(f.name, f.phone, captain.id),
+      ]);
+    } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'Another player already has this mobile number or SR No.'); throw e; }
+    if (mem) await saveMembership(env, old.id, mem, captain);
+    const changes = playerChanges(old, f).concat(mem ? memberChange(old, mem) : []);
+    await playerHistory(env, captain, old.id, 'Profile confirmed by the player (when logging in)', changes).run();
+    await act(env, captain, 'Updated own profile when logging in', `${f.name}${changes.length ? ` · changed: ${changes.map((c) => c.field).join(', ')}` : ''}${mem ? ' · membership waiting for approval' : ''}`);
+    return loggedIn({ ...captain, name: f.name, phone: f.phone }, body, keys, t.hash);
   }
   // Signing up as a captain: player details (filled in from the player record if there is one) and the team name.
   // Registers the person as a player (or updates their record) and as the team's captain, and logs them in.
@@ -1554,7 +1607,8 @@ async function api(request, env, url, ctx = {}) {
     const player = me.role === 'captain' && me.player_id
       ? await env.DB.prepare('SELECT id, name, department, email, phone, designation, id_type, id_number, member_until, member_doc FROM players WHERE id = ?').bind(me.player_id).first() : null;
     if (player) player.member_doc = !!player.member_doc;
-    return json({ user: publicUser(me), confirmed: !!me.confirmed, ban, player });
+    const upd = await ownUpdate(env, me, now.date);
+    return json({ user: publicUser(me), confirmed: !!me.confirmed, ban, player, profile_update: upd ? { verify: upd.verify, member: upd.member } : null });
   }
   // Your details. The email is how you log in, so it stays as it is. Admins and the main admin: name and mobile.
   // Captains: their player details too (name, department, designation, number, mobile).
@@ -1879,6 +1933,7 @@ async function api(request, env, url, ctx = {}) {
     const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(Number(body.slot_id)).first();
     if (!slot || slot.weekday !== weekdayOf(body.date) || !slotActiveOn(slot, body.date)) fail(400, 'That slot is not available on this date.');
     if (body.date < now.date || (body.date === now.date && slot.start_time <= now.hm)) fail(400, 'This slot has already started.');
+    if (await ownUpdate(env, me, now.date)) fail(403, 'Your player profile needs updating. Please log in again to update it, then book.', { profile_update: true });
     let team, captainId, perTeam = null, range = cycleRange({});
     if (isStaff(me)) {
       if (body.captain_id) {

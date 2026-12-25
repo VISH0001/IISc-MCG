@@ -24,6 +24,7 @@
 
       <!-- 1. Email, then the 6-digit code sent to it (or, for the main admin only, a password) -->
       <form id="loginForm" novalidate>
+        <p class="notice wait" style="margin:0" id="updateHint" hidden>Your player profile needs updating. Log in with your email to update it.</p>
         <p class="hint login-hint" id="signupHint" hidden>New team captain? Sign up with your IISc email. We'll email you a code to check it's yours.</p>
         <label class="f">IISc email
           <input id="email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="name@iisc.ac.in" required>
@@ -67,7 +68,15 @@
         <button class="btn primary" type="submit" id="signupGo">Sign up</button>
       </form>
 
-      <!-- 4. A captain sign-up waiting for an admin -->
+      <!-- 4. A captain whose own player record needs updating: done while logging in -->
+      <form id="updateForm" class="signup-box stack-gap" novalidate hidden>
+        <p class="notice wait" style="margin:0" id="updateNote"></p>
+        <div id="updateBox"></div>
+        <p class="form-error" id="updateErr" role="alert"></p>
+        <button class="btn primary" type="submit" id="updateGo">Save and log in</button>
+      </form>
+
+      <!-- 5. A captain sign-up waiting for an admin -->
       <div id="pendingStep" class="stack-gap" hidden>
         <p class="notice wait" style="margin:0" id="pendingNote"></p>
         <a class="btn" href="/">Back to the schedule</a>
@@ -86,6 +95,7 @@
     const device = () => { const ua = navigator.userAgent; return /Mobi|Android|iPhone|iPad|iPod|Tablet|Silk|Kindle/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'mobile' : 'computer'; };
     let mode = 'start', signup = location.hash === '#signup', ticket = '', mail = '';
     const done = () => location.replace(nextUrl);
+    $('updateHint').hidden = !new URLSearchParams(location.search).get('update');
 
     // Log in or sign up: the same steps (email, then code); only the words differ.
     const drawIntent = () => {
@@ -102,8 +112,8 @@
       if (m === 'password') { $('passNote').textContent = r.note || ''; $('password').value = ''; $('password').focus(); }
     };
     const show = (step) => {
-      $('loginForm').hidden = step !== 'login'; $('chooseStep').hidden = step !== 'choose'; $('signupForm').hidden = step !== 'signup'; $('pendingStep').hidden = step !== 'pending';
-      $('card').classList.toggle('wide', step === 'signup');
+      $('loginForm').hidden = step !== 'login'; $('chooseStep').hidden = step !== 'choose'; $('signupForm').hidden = step !== 'signup'; $('pendingStep').hidden = step !== 'pending'; $('updateForm').hidden = step !== 'update';
+      $('card').classList.toggle('wide', step === 'signup' || step === 'update');
     };
     $('modeLink').addEventListener('click', () => { signup = !signup; drawIntent(); history.replaceState(null, '', signup ? '#signup' : '#'); $('email').focus(); });
     $('email').addEventListener('input', () => { if (mode !== 'start') setMode('start'); });
@@ -123,7 +133,36 @@
       if (r.choose) return chooseScreen(r);
       if (r.signup) return signupScreen(r);
       if (r.pending) return pendingScreen(r);
+      if (r.update_profile) return updateScreen(r);
     };
+    // A captain's own player details need confirming (every 6 months) or their Gymkhana membership needs updating:
+    // done here, before logging in. The code just entered confirms the details.
+    function updateScreen(r) {
+      $('title').textContent = 'Update your profile';
+      const why = [];
+      if (r.verify) why.push('Please confirm your player details (we ask every 6 months, so that only current IISc members play). Change anything that is out of date.');
+      if (r.member) why.push('Your Gymkhana membership needs updating: upload the current membership and the date it ends. An admin checks it.');
+      $('updateNote').textContent = why.join(' ') + ' You can book and manage your team once this is saved.';
+      $('updateBox').innerHTML = MCG.playerFields(r.departments, r.player);
+      // A new membership already waiting for an admin: no need to upload it again.
+      const mb = $('updateBox').querySelector('[data-member]');
+      if (mb && r.player.member_pending) { mb.dataset.saved = '1'; mb.insertAdjacentHTML('afterbegin', '<p class="hint" style="margin:0">Your new Gymkhana membership is waiting for an admin\'s approval.</p>'); }
+      const em = $('updateBox').querySelector('input[name="email"]');
+      em.value = r.email; em.readOnly = true; em.closest('label').insertAdjacentHTML('beforeend', '<span class="hint" style="margin:2px 0 0">This is the email you log in with.</span>');
+      $('updateErr').textContent = '';
+      show('update');
+    }
+    $('updateForm').addEventListener('change', (e) => { if (e.target.name === 'designation') MCG.designationChanged(e.target.form); });
+    $('updateForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('updateErr').textContent = '';
+      let p;
+      try { p = await MCG.readPlayer(e.target); } catch (x) { $('updateErr').textContent = x.message; return; }
+      $('updateGo').disabled = true;
+      try { next(await api('/api/auth/update-profile', { method: 'POST', body: { ticket, ...p, device: device() } })); }
+      catch (x) { if (/timed out/.test(x.message)) return restart(x.message); $('updateErr').textContent = x.message; }
+      finally { $('updateGo').disabled = false; }
+    });
     // Signed up as a captain: an admin approves it before the login works.
     function pendingScreen(r) {
       $('title').textContent = 'Waiting for approval';

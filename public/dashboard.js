@@ -1255,6 +1255,8 @@
     try {
       const r = await api('/api/me');
       if (!r.user) return location.replace('/login');
+      // A captain whose own player record needs updating: logged out, and updates it when logging in again.
+      if (r.profile_update) { await api('/api/logout', { method: 'POST' }).catch(() => {}); return location.replace('/login?update=1'); }
       me = r.user; myBan = r.ban; myPlayer = r.player || null;
       if (myPlayer) MCG.depts = await MCG.departments(true).catch(() => []);
       drawWho();
