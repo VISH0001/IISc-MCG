@@ -393,7 +393,7 @@
           ${staff ? `<span class="sub" style="display:block">Added by ${esc(p.added_by || 'unknown')}${p.added_role ? ` (${esc(ROLE[p.added_role] || p.added_role)})` : ''}${p.created_at ? `, ${esc(stamp(p.created_at))}` : ''}${p.edits ? ` · edited ${p.edits} ${p.edits === 1 ? 'time' : 'times'}` : ''}</span>` : ''}
           <span class="sub" style="display:block">Matches this cycle: <b style="display:inline;font-size:inherit">${p.played}</b></span>
           ${p.ban ? `<span class="sub ban-line">${esc(banLine(p.ban))}</span>` : ''}</div>
-          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button>${p.needs_verify ? '<button class="btn small primary" type="button" data-act="p-verify">Update profile</button>' : ''}${p.designation === 'ra' ? '<button class="btn small" type="button" data-act="p-member">Update membership</button>' : ''}${p.member_doc || p.member_pending ? '<button class="btn small danger" type="button" data-act="p-mem-rm">Remove membership</button>' : ''}<button class="btn small" type="button" data-act="p-hist">History</button><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
+          ${staff ? `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button>${p.needs_verify ? '<button class="btn small primary" type="button" data-act="p-verify">Update profile</button>' : ''}${p.designation === 'ra' ? '<button class="btn small" type="button" data-act="p-member">Update membership</button>' : ''}${p.member_doc || p.member_pending ? '<button class="btn small" type="button" data-act="p-mem-rm" data-name="' + esc(p.name) + '">Membership needs updating</button>' : ''}<button class="btn small" type="button" data-act="p-hist">History</button><button class="btn small" type="button" data-act="p-edit">Edit</button>${p.ban ? '' : '<button class="btn small" type="button" data-act="p-ban">Ban</button>'}<button class="btn danger small" type="button" data-act="p-del" data-name="${esc(p.name)}">Delete</button></div>
           <div class="p-form" style="flex:1 1 100%" hidden></div>` : `<div class="acts"><button class="btn small" type="button" data-act="p-matches">Matches</button>${p.needs_verify ? '<button class="btn small primary" type="button" data-act="p-verify">Update profile</button>' : ''}${p.designation === 'ra' ? '<button class="btn small" type="button" data-act="p-member">Update membership</button>' : ''}</div><div class="p-form" style="flex:1 1 100%" hidden></div>`}</li>`).join('')
         || `<li class="empty-note">${players.list.length ? 'No player matches your search.' : 'No players registered yet.'}</li>`;
       if (list.length > 300) panel.querySelector('[data-shown]').textContent += ' (showing the first 300: search to narrow down)';
@@ -468,15 +468,12 @@
           return run(b, async () => { await api(`/api/players/${mi.dataset.mem}/membership/decline`, { method: 'POST', body: { reason: why } }); toast(`Declined ${b.dataset.name}'s membership upload`); refresh(); });
         }
         if (act === 'p-mem-rm') {
-          const box = item.querySelector('.p-form');
-          if (!box.hidden && box.dataset.kind === act) { box.hidden = true; return; }
-          box.dataset.kind = act; box.hidden = false;
-          box.innerHTML = `<form class="card stack-gap" data-form="mem-rm" data-id="${p.id}" novalidate><h3 style="margin:0">Remove ${esc(p.name)}'s membership</h3>
-            <p class="hint" style="margin:0">Deletes every membership PDF saved for ${esc(p.name)} (approved or waiting). Nobody can add them to a squad until a correct Gymkhana membership is uploaded and approved.</p>
-            <label class="f">Reason (captains see it)<input name="reason" maxlength="300" placeholder="For example: An ID card was uploaded, not the Gymkhana membership."></label>
-            <button class="btn danger" type="submit">Remove the membership</button></form>`;
-          box.querySelector('input').focus();
-          return;
+          if (!confirm(`Set ${p.name}'s Gymkhana membership to "needs updating"? The saved PDF is deleted. ${p.name} can be added to a squad again once the current membership is uploaded and an admin approves it.`)) return;
+          return run(b, async () => {
+            const r = await api(`/api/players/${p.id}/membership/remove`, { method: 'POST' });
+            toast(r.upcoming.length ? `Done. ${p.name} is still in ${r.upcoming.length} upcoming ${r.upcoming.length === 1 ? 'squad' : 'squads'}: ${r.upcoming.map((x) => `${x.team} on ${MCG.shortDay(x.date)}`).join(', ')}. Take them out there if they should not play.` : `${p.name}'s membership now needs updating`);
+            refresh();
+          });
         }
         if (act === 'p-member') {
           const box = item.querySelector('.p-form');
@@ -502,13 +499,6 @@
         if (kind === 'verify') return run(btn, async () => { if (await MCG.submitVerify(form)) refresh(); });
         if (kind === 'p-edit') return run(btn, async () => { await api(`/api/players/${form.dataset.id}`, { method: 'PUT', body: await MCG.readPlayer(form) }); toast('Player saved'); refresh(); });
         if (kind === 'member') return run(btn, async () => { await MCG.submitMember(form); refresh(); });
-        if (kind === 'mem-rm') return run(btn, async () => {
-          const why = form.reason.value.trim();
-          if (why.length < 3) throw new Error('Please give the reason (captains see it).');
-          const r = await api(`/api/players/${form.dataset.id}/membership/remove`, { method: 'POST', body: { reason: why } });
-          toast(r.upcoming.length ? `Membership removed. Still in ${r.upcoming.length} upcoming ${r.upcoming.length === 1 ? 'squad' : 'squads'}: ${r.upcoming.map((x) => `${x.team} on ${MCG.shortDay(x.date)}`).join(', ')}. Take them out there if they should not play.` : 'Membership removed');
-          refresh();
-        });
         if (kind === 'ban') return submitBan(form, btn);
         if (kind === 'depts') return run(btn, async () => { const r = await api('/api/departments', { method: 'POST', body: { names: fields(form).names } }); toast(r.added ? `${r.added} added` : 'Already in the list'); refresh(); });
       };

@@ -2051,7 +2051,7 @@ async function api(request, env, url, ctx = {}) {
         else if (limitApplies && out.played >= s.player_limit) why = `Already in ${out.played} ${out.played === 1 ? 'match' : 'matches'} this cycle (limit ${s.player_limit})`;
         else if (out.needs_verify) { why = 'Profile needs to be confirmed by the player'; out.fix = 'verify'; }
         else if (!memberOk(p, booking.date) && p.member_pending_at) why = 'Gymkhana membership waiting for an admin\'s approval';
-        else if (!memberOk(p, booking.date)) { why = p.member_declined ? `Gymkhana membership needs updating: ${p.member_declined}` : p.member_doc ? `Gymkhana membership ended ${nice(p.member_until)}` : 'Gymkhana membership not uploaded'; out.needs_member = true; out.fix = 'member'; }
+        else if (!memberOk(p, booking.date)) { why = p.member_declined ? `Gymkhana membership needs updating: ${p.member_declined}` : p.member_doc ? `Gymkhana membership ended ${nice(p.member_until)}` : 'Gymkhana membership needs updating'; out.needs_member = true; out.fix = 'member'; }
         out.available = !why; out.why = why; out.in_squad = thisIds.has(p.id);
       }
       return out;
@@ -2261,25 +2261,21 @@ async function api(request, env, url, ctx = {}) {
       FROM players p LEFT JOIN users u ON u.id = p.member_pending_by WHERE p.member_pending_at IS NOT NULL ORDER BY p.member_pending_at`).all();
     return json({ players: results.map((r) => ({ ...r, member_doc: !!r.member_doc })) });
   }
-  // Removing a wrong membership (for example an ID card uploaded instead): every PDF of the player goes, the membership
-  // needs updating (with the reason, which captains see), and nobody can add the player to a squad until a new one is
-  // uploaded and approved. Tells the admin which upcoming squads the player is still in.
+  // Sending a player's membership back to "needs updating" (for example when a wrong document was saved): every PDF
+  // of the player goes, and nobody can add the player to a squad until whoever wants to play them uploads the current
+  // membership and an admin approves it. Nothing is emailed. Tells the admin which upcoming squads the player is in.
   if ((m = path.match(/^\/api\/players\/(\d+)\/membership\/remove$/)) && method === 'POST') {
     needStaff();
     const p = await env.DB.prepare('SELECT * FROM players WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That player no longer exists.');
     if (!p.member_doc && !p.member_pending_doc && !p.member_until) fail(400, 'No membership is saved for this player.');
-    const body = await readBody(request);
-    const reason = String(body.reason ?? '').trim();
-    if (reason.length < 3) fail(400, 'Please give the reason (captains see it).');
-    if (reason.length > 300) fail(400, 'Please keep the reason under 300 characters.');
     await env.DB.batch([
       env.DB.prepare('DELETE FROM member_doc_parts WHERE doc_id IN (SELECT id FROM member_docs WHERE player_id = ?)').bind(p.id),
       env.DB.prepare('DELETE FROM member_docs WHERE player_id = ?').bind(p.id),
       env.DB.prepare(`UPDATE players SET member_doc = NULL, member_until = NULL, member_pending_doc = NULL, member_pending_until = NULL, member_pending_at = NULL,
-          member_pending_by = NULL, member_declined = ? WHERE id = ?`).bind(reason, p.id),
+          member_pending_by = NULL, member_declined = NULL WHERE id = ?`).bind(p.id),
     ]);
-    await playerHistory(env, me, p.id, `Membership removed: ${reason}`, [{ field: 'Gymkhana membership', from: p.member_until ? `valid until ${nice(p.member_until)}` : 'waiting for approval', to: '(none)' }]).run();
-    await act(env, me, 'Removed membership', `${p.name} · ${p.department} · reason: ${reason}`);
+    await playerHistory(env, me, p.id, 'Membership set to needs updating', [{ field: 'Gymkhana membership', from: p.member_until ? `valid until ${nice(p.member_until)}` : 'waiting for approval', to: 'needs updating' }]).run();
+    await act(env, me, 'Set membership to needs updating', `${p.name} · ${p.department}`);
     const { results: upcoming } = await env.DB.prepare(`SELECT b.team, b.date, b.start_time AS start FROM squad_players sp JOIN bookings b ON b.id = sp.booking_id
         WHERE sp.player_id = ? AND (b.date > ? OR (b.date = ? AND b.start_time > ?)) ORDER BY b.date, b.start_time`).bind(p.id, now.date, now.date, now.hm).all();
     return json({ ok: true, upcoming });
