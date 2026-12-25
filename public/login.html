@@ -63,8 +63,15 @@
         </label>
         <div id="playerBox"></div>
         <p class="form-error" id="signupErr" role="alert"></p>
-        <button class="btn primary" type="submit" id="signupGo">Sign up and continue</button>
+        <p class="hint" style="margin:0">An admin checks each new captain before they can log in.</p>
+        <button class="btn primary" type="submit" id="signupGo">Sign up</button>
       </form>
+
+      <!-- 4. A captain sign-up waiting for an admin -->
+      <div id="pendingStep" class="stack-gap" hidden>
+        <p class="notice wait" style="margin:0" id="pendingNote"></p>
+        <a class="btn" href="/">Back to the schedule</a>
+      </div>
     </div>
   </main>
   <script src="lib.js"></script>
@@ -95,7 +102,7 @@
       if (m === 'password') { $('passNote').textContent = r.note || ''; $('password').value = ''; $('password').focus(); }
     };
     const show = (step) => {
-      $('loginForm').hidden = step !== 'login'; $('chooseStep').hidden = step !== 'choose'; $('signupForm').hidden = step !== 'signup';
+      $('loginForm').hidden = step !== 'login'; $('chooseStep').hidden = step !== 'choose'; $('signupForm').hidden = step !== 'signup'; $('pendingStep').hidden = step !== 'pending';
       $('card').classList.toggle('wide', step === 'signup');
     };
     $('modeLink').addEventListener('click', () => { signup = !signup; drawIntent(); history.replaceState(null, '', signup ? '#signup' : '#'); $('email').focus(); });
@@ -115,7 +122,14 @@
       if (r.ticket) ticket = r.ticket;
       if (r.choose) return chooseScreen(r);
       if (r.signup) return signupScreen(r);
+      if (r.pending) return pendingScreen(r);
     };
+    // Signed up as a captain: an admin approves it before the login works.
+    function pendingScreen(r) {
+      $('title').textContent = 'Waiting for approval';
+      $('pendingNote').innerHTML = `Your sign-up as the captain of <b>${esc(r.team || 'your team')}</b> is waiting for an admin's approval. Once it is approved, log in here with your email as usual.`;
+      show('pending');
+    }
     $('loginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       $('err').textContent = '';
@@ -134,7 +148,7 @@
 
     // Main admin / Admin / Captain. Shown only after the code, and only for emails that are an admin's.
     function chooseScreen(r) {
-      const names = { ceo: ['Main admin', 'Everything, including admins'], admin: ['Admin', 'Manage bookings, slots, players and captains'], captain: ['Captain', r.captain_registered ? 'Book slots and pick squads for your team' : 'Not signed up as a captain yet: sign up next'] };
+      const names = { ceo: ['Main admin', 'Everything, including admins'], admin: ['Admin', 'Manage bookings, slots, players and captains'], captain: ['Captain', r.captain_registered ? 'Book slots and pick squads for your team' : r.captain_pending ? 'Your captain sign-up is waiting for an admin\'s approval' : 'Not signed up as a captain yet: sign up next'] };
       $('title').textContent = 'Log in';
       $('roles').innerHTML = r.choose.map((k) => `<button class="btn role-btn" type="button" data-role="${k}"><b>${names[k][0]}</b><span>${esc(names[k][1])}</span></button>`).join('');
       $('chooseErr').textContent = '';

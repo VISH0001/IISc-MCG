@@ -878,8 +878,19 @@
   const contact = (u) => u.name ? `${esc(u.name)}${u.phone ? ` · <a href="tel:${esc(u.phone)}">${esc(u.phone)}</a>` : ''}${u.email ? ` · <a href="mailto:${esc(u.email)}">${esc(u.email)}</a>` : ''}` : 'Has not added their details yet';
   const captains = {
     async load() {
-      const { users } = await api('/api/users');
+      const [{ users }, { users: waiting }] = await Promise.all([api('/api/users'), api('/api/users/pending')]);
       const caps = users.filter((u) => u.role === 'captain');
+      // Sign-ups waiting for an admin: approve, or decline with a reason.
+      const asks = waiting.map((c) => `<li class="item" data-wait="${c.id}"><div class="main"><b>${esc(c.team || '(no team name)')}</b>${c.former_at ? ' <span class="badge muted">Former captain</span>' : ''}
+        <span class="sub" style="display:block">${contact(c)}</span>
+        <span class="sub" style="display:block">${esc([c.department, MCG.designationName(c), c.id_type === 'sr' && c.id_number ? `SR No. ${c.id_number}` : ''].filter(Boolean).join(' · '))}</span>
+        <span class="sub" style="display:block">Signed up ${esc(stamp(c.pending_at))}</span></div>
+        <div class="acts">
+          <button class="btn small primary" data-act="approve" data-id="${c.id}" data-name="${esc(c.team || c.name || '')}" type="button">Approve</button>
+          <button class="btn small danger" data-act="decline" data-id="${c.id}" type="button">Decline</button>
+        </div>
+        <div class="stack-gap" data-decline="${c.id}" style="flex:1 1 100%" hidden><label class="f">Reason for declining<textarea rows="2" maxlength="1000"></textarea></label>
+          <div class="team-tools"><button class="btn small danger" data-act="decline-send" data-id="${c.id}" data-name="${esc(c.team || c.name || '')}" type="button">Decline the sign-up</button></div></div></li>`).join('');
       const items = caps.map((c) => `<li class="item${c.ban_reason ? ' over-due' : ''}"><div class="main"><b>${esc(c.team || '(no team name)')}${c.ban_reason ? '<span class="badge">Banned</span>' : ''}</b>
         <span class="sub" style="display:block">${contact(c)}</span>
         <span class="sub" style="display:block">Signed up ${esc(stamp(c.created_at))}</span>
@@ -890,7 +901,8 @@
           ${c.ban_reason ? '' : `<button class="btn small" data-act="ban" data-id="${c.id}" data-name="${esc(c.team || c.name)}" type="button">Ban team</button>`}
           <button class="btn danger small" data-act="del" data-role="captain" data-id="${c.id}" data-name="${esc(`${c.team || 'Team'} (${c.name || c.email})`)}" type="button">Remove</button>
         </div><div class="p-form" style="flex:1 1 100%" hidden></div></li>`).join('');
-      return `<h2>Captains</h2><p class="hint">Captains sign up themselves: on the login page they tap <b>New captain? Sign up</b>, enter their IISc email and the code sent to it, then their player details and team name. They are registered as a player at the same time, and appear here straight away.</p>
+      return `${asks ? `<h2>Captain sign-ups to approve (${waiting.length})</h2><p class="hint">These people signed up as captains. They can log in as captains only once approved. Declining removes the sign-up (their player record stays).</p><ul class="list">${asks}</ul>` : ''}
+        <h2>Captains</h2><p class="hint">Captains sign up themselves: on the login page they tap <b>New captain? Sign up</b>, enter their IISc email and the code sent to it, then their player details and team name. They are registered as a player at the same time. An admin approves each sign-up before they can log in as captain.</p>
         <h3>All captains (${caps.length})</h3>
         ${items ? `<ul class="list">${items}</ul>` : '<p class="empty-note">No captains have signed up yet.</p>'}`;
     },
@@ -900,7 +912,18 @@
         const form = e.target;
         if (form.dataset.form === 'ban') return submitBan(form, form.querySelector('button'));
       };
-      panel.onclick = (e) => usersClick(e, 'captain');
+      panel.onclick = (e) => {
+        const b = e.target.closest('[data-act]');
+        const a = b && b.dataset.act;
+        if (a === 'approve') return run(b, async () => { await api(`/api/users/${b.dataset.id}/approve`, { method: 'POST' }); toast(`${b.dataset.name || 'The captain'} is approved and can log in`); refresh(); });
+        if (a === 'decline') { const box = panel.querySelector(`[data-decline="${b.dataset.id}"]`); box.hidden = !box.hidden; if (!box.hidden) box.querySelector('textarea').focus(); return; }
+        if (a === 'decline-send') {
+          const why = panel.querySelector(`[data-decline="${b.dataset.id}"] textarea`).value.trim();
+          if (why.length < 3) return toast('Please give the reason for declining.', true);
+          return run(b, async () => { await api(`/api/users/${b.dataset.id}/decline`, { method: 'POST', body: { reason: why } }); toast(`Declined ${b.dataset.name || 'the sign-up'}`); refresh(); });
+        }
+        usersClick(e, 'captain');
+      };
     },
   };
 

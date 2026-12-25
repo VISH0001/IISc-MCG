@@ -155,6 +155,8 @@ const NEW_COLUMNS = [
   // Visits: a browser's page opens with less than 30 minutes between them are one visit. last_at: its last page open.
   // Rows from before visits were counted count as one visit each.
   ['visit_days', 'visits', 'INTEGER NOT NULL DEFAULT 1'], ['visitor_ids', 'last_at', 'INTEGER'],
+  // A captain sign-up waiting for an admin's approval (when it was made). The login works only once approved.
+  ['users', 'pending_at', 'INTEGER'],
 ];
 
 // ---------- small helpers ----------
@@ -295,7 +297,7 @@ async function currentUser(env, request) {
   const tokenHash = await sha256(token);
   const row = await env.DB.prepare(
     `SELECT u.id, u.username, u.role, u.team, u.phone, u.name, u.email, u.player_id, s.expires_at, s.confirmed FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > ? AND u.former_at IS NULL`).bind(tokenHash, Date.now()).first();
+     WHERE s.token_hash = ? AND s.expires_at > ? AND u.former_at IS NULL AND u.pending_at IS NULL`).bind(tokenHash, Date.now()).first();
   if (!row) return null;
   row.tokenHash = tokenHash;
   // Keep active users logged in: push the expiry forward, at most once a day.
@@ -719,6 +721,25 @@ async function requestSquadChange(env, me, b, ids, c, reason) {
   return { ok: true, pending: true, request_id: id, emailed };
 }
 
+// A captain sign-up waits for an admin: one email to every admin (not the main admin), and their phones, with a
+// link to the Captains tab, where it is approved or declined.
+async function signupApprovalEmail(env, user, f, former) {
+  const admins = (await env.DB.prepare(`SELECT id, email FROM users WHERE role = 'admin' AND former_at IS NULL AND email IS NOT NULL AND email != ''`).all()).results;
+  if (!admins.length) return false;
+  const link = `${await siteOrigin(env)}/dashboard#captains`;
+  const subject = `Approval needed: new captain sign-up for ${user.team}`;
+  const body = `${f.name} has signed up as the captain of ${user.team}${former ? ` (they were the captain of ${former.team} before)` : ''}, and needs an admin's approval before they can log in.\n\n`
+    + `Name: ${f.name}\nTeam: ${user.team}\nEmail: ${user.email}\nMobile: ${f.phone}\nDepartment: ${f.department}\nDesignation: ${DESIGNATIONS[f.designation] || f.designation}${f.designation === 'student' && f.id_number ? `\nSR No. (last 5 digits): ${f.id_number}` : ''}\n\n`
+    + `To approve or decline, open the Captains tab:\n${link}\n\n— IISc Main Cricket Ground booking site`;
+  let ok = false;
+  if (emailReady(env)) {
+    try { await sendEmail(env, admins.map((a) => a.email), subject, body); ok = true; await noteEmail(env, true); }
+    catch (e) { await noteEmail(env, false, e.message); }
+  }
+  if (ok) for (const a of admins) await queueAlert(env, a.id, { title: subject, body: `${f.name} · ${f.department}. Tap to approve or decline.`, url: '/dashboard#captains', tag: `c${user.id}`, noEmail: true });
+  return ok;
+}
+
 // Booking changes by captains: tell the captains involved, and tell other captains when a place opens up.
 // What admins do (booking for a team, removing a team) sends nothing to anyone: it is only in the activity log and
 // the booking history.
@@ -738,7 +759,7 @@ async function bookingAlerts(env, me, kind, b) {
     ? { title: `Place free: play ${other.team}`, body: `A place opened on ${when} against ${other.team}. Book it on the site before someone else does.`, url: '/dashboard#book' }
     : { title: `Slot free: ${nice(b.date)}, ${t12(b.start_time)}`, body: `The slot on ${when} is free again. Book it on the site before someone else does.`, url: '/dashboard#book' };
   await env.DB.prepare(`INSERT INTO outbox (user_id, title, body, url, tag, created_at)
-    SELECT u.id, ?, ?, ?, ?, ? FROM users u WHERE u.role = 'captain' AND u.former_at IS NULL AND u.id != ?
+    SELECT u.id, ?, ?, ?, ?, ? FROM users u WHERE u.role = 'captain' AND u.former_at IS NULL AND u.pending_at IS NULL AND u.id != ?
       AND (SELECT COUNT(*) FROM bookings x WHERE x.captain_id = u.id AND x.date BETWEEN ? AND ?) < ?
       AND NOT EXISTS (SELECT 1 FROM bookings y WHERE y.date = ? AND y.start_time = ? AND y.captain_id = u.id)
       AND NOT EXISTS (SELECT 1 FROM bans z WHERE z.user_id = u.id AND (z.until IS NULL OR z.until >= ?))
@@ -1121,7 +1142,7 @@ async function dailyJobs(env, now) {
     const { results: fp } = await env.DB.prepare(`SELECT id, name FROM players p WHERE former_at IS NULL AND COALESCE(active_since, created_at) < ?
         AND NOT EXISTS (SELECT 1 FROM squad_players sp JOIN bookings b ON b.id = sp.booking_id WHERE sp.player_id = p.id AND b.date >= ?)
         AND NOT EXISTS (SELECT 1 FROM users c WHERE c.player_id = p.id AND c.role = 'captain' AND c.former_at IS NULL)`).bind(cutoffMs, cutoffDate).all();
-    const { results: fc } = await env.DB.prepare(`SELECT id, name, team FROM users u WHERE role = 'captain' AND former_at IS NULL AND COALESCE(active_since, created_at) < ?
+    const { results: fc } = await env.DB.prepare(`SELECT id, name, team FROM users u WHERE role = 'captain' AND former_at IS NULL AND pending_at IS NULL AND COALESCE(active_since, created_at) < ?
         AND NOT EXISTS (SELECT 1 FROM booking_history h WHERE h.captain_id = u.id AND h.action IN ('Booked', 'Added by admin') AND h.at >= ?)
         AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.captain_id = u.id AND (b.created_at >= ? OR b.date >= ?))`).bind(cutoffMs, cutoffMs, cutoffMs, now.date).all();
     const stmts = [env.DB.prepare(`INSERT OR REPLACE INTO settings (name, val) VALUES ('former_date', ?)`).bind(now.date)];
@@ -1215,7 +1236,7 @@ async function api(request, env, url, ctx = {}) {
   if (path === '/api/captains' && method === 'GET') {
     const { results } = await env.DB.prepare(`SELECT COALESCE(NULLIF(team, ''), username) AS team, COALESCE(name, '') AS name,
         CASE WHEN name IS NULL OR name = '' THEN '' ELSE COALESCE(phone, '') END AS phone, COALESCE(email, '') AS email
-      FROM users WHERE role = 'captain' AND former_at IS NULL ORDER BY team COLLATE NOCASE`).all();
+      FROM users WHERE role = 'captain' AND former_at IS NULL AND pending_at IS NULL ORDER BY team COLLATE NOCASE`).all();
     return json({ captains: results });
   }
 
@@ -1264,12 +1285,15 @@ async function api(request, env, url, ctx = {}) {
     return json({ done: true, role: user.role, confirmed }, 200, { 'set-cookie': cookie });
   };
   const mainAdmin = () => env.DB.prepare(`SELECT * FROM users WHERE role = 'ceo' ORDER BY id LIMIT 1`).first();
+  // A captain sign-up still waiting for an admin.
+  const pendingInfo = (u) => ({ pending: true, team: u.team, since: u.pending_at });
   // The logins that use an email, and the ways it can log in.
   const loginsFor = async (mail) => {
     const { results } = await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ? ORDER BY id').bind(mail).all();
     const ceo = results.find((u) => u.role === 'ceo'), admin = results.find((u) => u.role === 'admin');
-    const captain = results.find((u) => u.role === 'captain' && !u.former_at), former = results.find((u) => u.role === 'captain' && u.former_at);
-    return { ceo, admin, captain, former, roles: [...(ceo ? ['ceo', 'admin'] : admin ? ['admin'] : []), 'captain'] };
+    const pending = results.find((u) => u.role === 'captain' && u.pending_at);
+    const captain = results.find((u) => u.role === 'captain' && !u.former_at && !u.pending_at), former = results.find((u) => u.role === 'captain' && u.former_at && !u.pending_at);
+    return { ceo, admin, captain, former, pending, roles: [...(ceo ? ['ceo', 'admin'] : admin ? ['admin'] : []), 'captain'] };
   };
   // What signing up shows: the player record already saved with this email (if any) and the departments.
   const signupInfo = async (mail) => {
@@ -1350,20 +1374,22 @@ async function api(request, env, url, ctx = {}) {
       fail(400, `That code is not right. ${4 - r.tries > 0 ? `${4 - r.tries} ${4 - r.tries === 1 ? 'try' : 'tries'} left.` : 'Tap "Send a new code".'}`);
     }
     await env.DB.prepare('DELETE FROM email_logins WHERE email = ?').bind(mail).run();
-    const { roles, captain } = await loginsFor(mail);
+    const { roles, captain, pending } = await loginsFor(mail);
     if (roles.length === 1 && captain) return loggedIn(captain, body, keys);
+    if (roles.length === 1 && pending) return json(pendingInfo(pending));
     const token = hex(crypto.getRandomValues(new Uint8Array(32)));
     await env.DB.prepare('INSERT INTO email_tickets (token_hash, email, expires_at) VALUES (?, ?, ?)').bind(await sha256(token), mail, Date.now() + 30 * 60000).run();
     if (roles.length === 1) return json({ ticket: token, ...(await signupInfo(mail)) });
-    return json({ ticket: token, choose: roles, captain_registered: !!captain });
+    return json({ ticket: token, choose: roles, captain_registered: !!captain, captain_pending: !!pending });
   }
   // Main admin, admin or captain, for an email that can log in more than one way.
   if (path === '/api/auth/choose' && method === 'POST') {
     const body = await readBody(request);
     const t = await ticketFrom(body);
     const keys = ['u:' + t.email];
-    const { roles, ceo, admin, captain } = await loginsFor(t.email);
+    const { roles, ceo, admin, captain, pending } = await loginsFor(t.email);
     if (!roles.includes(body.role)) fail(403, 'You cannot log in that way.');
+    if (body.role === 'captain' && pending) return json(pendingInfo(pending));
     if (body.role === 'ceo') return loggedIn(ceo, body, keys, t.hash);
     if (body.role === 'admin') {
       let a = admin;
@@ -1383,12 +1409,13 @@ async function api(request, env, url, ctx = {}) {
     const body = await readBody(request, 6000000);
     const t = await ticketFrom(body);
     const keys = ['u:' + t.email];
-    const { captain, former } = await loginsFor(t.email);
+    const { captain, former, pending } = await loginsFor(t.email);
     if (captain) return loggedIn(captain, body, keys, t.hash);
+    if (pending) return json(pendingInfo(pending));
     if (/alumni/i.test(t.email)) fail(400, ALUMNI_MSG);
     if (!isIiscEmail(t.email)) fail(400, 'Captains sign up with an IISc email (ending in iisc.ac.in).');
     const team = text(body.team, 60, 'your team name');
-    const taken = await env.DB.prepare(`SELECT name, team FROM users WHERE role = 'captain' AND former_at IS NULL AND lower(team) = lower(?)`).bind(team).first();
+    const taken = await env.DB.prepare(`SELECT name, team FROM users WHERE role = 'captain' AND (former_at IS NULL OR pending_at IS NOT NULL) AND lower(team) = lower(?)`).bind(team).first();
     if (taken) fail(409, `${taken.team} already has a captain${taken.name ? ` (${taken.name})` : ''}. Please use another team name, or ask an admin if this needs to change.`);
     const f = await playerFields(env, { ...body, email: t.email });
     const old = await env.DB.prepare('SELECT * FROM players WHERE lower(email) = ?').bind(t.email).first();
@@ -1398,14 +1425,15 @@ async function api(request, env, url, ctx = {}) {
     const dupMsg = await duplicatePlayer(env, f, old ? old.id : 0);
     if (dupMsg) fail(409, `${dupMsg} If that is you, please ask an admin to correct the player record.`);
     const uname = former ? former.username : 'captain:' + t.email, at = Date.now();
-    // The code the captain logged in with confirms their own player details (for about 6 months). A former captain
-    // signing up again gets their old login back, with the new team name; a former player is brought back too.
+    // The code the captain logged in with confirms their own player details (for about 6 months), and their player
+    // record is saved now. The captain login waits for an admin's approval (pending_at). A former captain signing up
+    // again gets their old login back once approved, with the new team name; a former player is brought back now.
     const until = await verifiedUntil(env);
     const addUser = former
-      ? env.DB.prepare(`UPDATE users SET team = ?, name = ?, phone = ?, former_at = NULL, active_since = ?, player_id = (SELECT id FROM players WHERE lower(email) = ?) WHERE id = ?`)
+      ? env.DB.prepare(`UPDATE users SET team = ?, name = ?, phone = ?, pending_at = ?, player_id = (SELECT id FROM players WHERE lower(email) = ?) WHERE id = ?`)
         .bind(team, f.name, f.phone, at, t.email, former.id)
-      : env.DB.prepare(`INSERT INTO users (username, role, team, name, email, phone, pass_salt, pass_hash, created_at, player_id)
-        VALUES (?, 'captain', ?, ?, ?, ?, '', '', ?, (SELECT id FROM players WHERE lower(email) = ?))`).bind(uname, team, f.name, t.email, f.phone, at, t.email);
+      : env.DB.prepare(`INSERT INTO users (username, role, team, name, email, phone, pass_salt, pass_hash, created_at, player_id, pending_at)
+        VALUES (?, 'captain', ?, ?, ?, ?, '', '', ?, (SELECT id FROM players WHERE lower(email) = ?), ?)`).bind(uname, team, f.name, t.email, f.phone, at, t.email, at);
     try {
       await env.DB.batch(old ? [
         env.DB.prepare(`UPDATE players SET name = ?, department = ?, phone = ?, designation = ?, id_type = ?, id_number = ?, updated_at = ?,
@@ -1431,8 +1459,10 @@ async function api(request, env, url, ctx = {}) {
         .bind(user.id, at, user.id, whoName(user), 'captain', former ? 'Signed up again as captain (was a former captain)' : 'Signed up as captain', JSON.stringify([
           { field: 'Team', from: '', to: team }, { field: 'Name', from: '', to: f.name }, { field: 'Email', from: '', to: t.email }, { field: 'Mobile', from: '', to: f.phone }])),
     ].filter(Boolean));
-    await act(env, user, former ? 'Signed up again as captain' : 'Signed up as captain', `${team} · ${f.name}${former ? ` (former captain of ${former.team})` : ''}${old ? ' (already a registered player)' : ' (also registered as a player)'}`);
-    return loggedIn(user, body, keys, t.hash);
+    await act(env, user, former ? 'Signed up again as captain' : 'Signed up as captain', `${team} · ${f.name}${former ? ` (former captain of ${former.team})` : ''}${old ? ' (already a registered player)' : ' (also registered as a player)'} · waiting for approval`);
+    await env.DB.prepare('DELETE FROM email_tickets WHERE token_hash = ? OR expires_at < ?').bind(t.hash, Date.now()).run();
+    await signupApprovalEmail(env, user, f, former);
+    return json(pendingInfo(user));
   }
   // The main admin's password (only the main admin login has one).
   if (path === '/api/login' && method === 'POST') {
@@ -1786,7 +1816,7 @@ async function api(request, env, url, ctx = {}) {
     let team, captainId, perTeam = null, range = cycleRange({});
     if (isStaff(me)) {
       if (body.captain_id) {
-        const cap = await env.DB.prepare(`SELECT id, team FROM users WHERE id = ? AND role = 'captain' AND former_at IS NULL`).bind(Number(body.captain_id)).first() || fail(400, 'That captain is no longer active.');
+        const cap = await env.DB.prepare(`SELECT id, team FROM users WHERE id = ? AND role = 'captain' AND former_at IS NULL AND pending_at IS NULL`).bind(Number(body.captain_id)).first() || fail(400, 'That captain is no longer active.');
         team = cap.team || 'Team'; captainId = cap.id;
       } else { team = text(body.team, 60, 'a team name'); captainId = null; }
     } else {
@@ -2444,7 +2474,7 @@ async function api(request, env, url, ctx = {}) {
       `SELECT u.id, u.role, u.team, u.phone, u.name, u.email, u.created_at, u.player_id,
          (SELECT reason FROM bans WHERE user_id = u.id AND (until IS NULL OR until >= ?) ORDER BY id DESC LIMIT 1) AS ban_reason,
          (SELECT until FROM bans WHERE user_id = u.id AND (until IS NULL OR until >= ?) ORDER BY id DESC LIMIT 1) AS ban_until
-       FROM users u WHERE u.former_at IS NULL AND u.role IN (${roles.map(() => '?').join(',')}) ORDER BY u.role, u.team COLLATE NOCASE, u.name COLLATE NOCASE, u.email`).bind(now.date, now.date, ...roles).all();
+       FROM users u WHERE u.former_at IS NULL AND u.pending_at IS NULL AND u.role IN (${roles.map(() => '?').join(',')}) ORDER BY u.role, u.team COLLATE NOCASE, u.name COLLATE NOCASE, u.email`).bind(now.date, now.date, ...roles).all();
     return json({ users: results });
   }
   // Former captains (no booking for 6 months): their logins are switched off. Admins can see them and bring them back;
@@ -2454,14 +2484,56 @@ async function api(request, env, url, ctx = {}) {
     const { results } = await env.DB.prepare(`SELECT u.id, u.team, u.name, u.email, u.phone, u.created_at, u.former_at, u.player_id,
         (SELECT MAX(b.date) FROM bookings b WHERE b.captain_id = u.id) AS last_match,
         (SELECT MAX(h.at) FROM booking_history h WHERE h.captain_id = u.id AND h.action IN ('Booked', 'Added by admin')) AS last_booked
-      FROM users u WHERE u.role = 'captain' AND u.former_at IS NOT NULL ORDER BY u.former_at DESC, u.team COLLATE NOCASE LIMIT 1000`).all();
+      FROM users u WHERE u.role = 'captain' AND u.former_at IS NOT NULL AND u.pending_at IS NULL ORDER BY u.former_at DESC, u.team COLLATE NOCASE LIMIT 1000`).all();
     return json({ users: results });
+  }
+  // Captain sign-ups waiting for an admin's approval.
+  if (path === '/api/users/pending' && method === 'GET') {
+    needStaff();
+    const { results } = await env.DB.prepare(`SELECT u.id, u.team, u.name, u.email, u.phone, u.pending_at, u.former_at, u.created_at,
+        p.department, p.designation, p.id_type, p.id_number
+      FROM users u LEFT JOIN players p ON p.id = u.player_id WHERE u.role = 'captain' AND u.pending_at IS NOT NULL ORDER BY u.pending_at`).all();
+    return json({ users: results });
+  }
+  if ((m = path.match(/^\/api\/users\/(\d+)\/(approve|decline)$/)) && method === 'POST') {
+    needStaff();
+    const u = await env.DB.prepare(`SELECT * FROM users WHERE id = ? AND role = 'captain'`).bind(Number(m[1])).first() || fail(404, 'That sign-up no longer exists.');
+    if (!u.pending_at) fail(409, 'This sign-up has already been decided. Please refresh.');
+    const body = await readBody(request), at = Date.now(), who = `${u.team}${u.name ? ` (${u.name})` : ''}`;
+    if (m[2] === 'decline') {
+      const reason = String(body.reason ?? '').trim();
+      if (reason.length < 3) fail(400, 'Please give the reason for declining.');
+      if (reason.length > 1000) fail(400, 'Please keep the reason under 1000 characters.');
+      // A new sign-up is removed (their player record stays); a former captain stays a former captain.
+      await env.DB.batch(u.former_at ? [
+        env.DB.prepare('UPDATE users SET pending_at = NULL WHERE id = ? AND pending_at IS NOT NULL').bind(u.id),
+        env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .bind(u.id, at, me.id, whoName(me), me.role, `Sign-up declined: ${reason}`, '[]'),
+      ] : [
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(u.id),
+        env.DB.prepare('DELETE FROM push_subs WHERE user_id = ?').bind(u.id),
+        env.DB.prepare('DELETE FROM user_history WHERE user_id = ?').bind(u.id),
+        env.DB.prepare('DELETE FROM users WHERE id = ? AND pending_at IS NOT NULL').bind(u.id),
+      ]);
+      await act(env, me, 'Declined captain sign-up', `${who} · ${u.email} · reason: ${reason}`);
+      return json({ ok: true });
+    }
+    const taken = await env.DB.prepare(`SELECT name FROM users WHERE role = 'captain' AND former_at IS NULL AND pending_at IS NULL AND lower(team) = lower(?) AND id != ?`).bind(u.team || '', u.id).first();
+    if (taken) fail(409, `Another captain${taken.name ? ` (${taken.name})` : ''} already has the team name ${u.team}. Decline this sign-up, or rename one of the teams first.`);
+    const r = await env.DB.prepare(`UPDATE users SET pending_at = NULL, active_since = CASE WHEN former_at IS NOT NULL THEN ? ELSE active_since END, former_at = NULL
+        WHERE id = ? AND pending_at IS NOT NULL`).bind(at, u.id).run();
+    if (!r.meta.changes) fail(409, 'Someone else has just decided this sign-up. Please refresh.');
+    await env.DB.prepare('INSERT INTO user_history (user_id, at, by_id, who, role, action, changes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(u.id, at, me.id, whoName(me), me.role, 'Sign-up approved', '[]').run();
+    await act(env, me, 'Approved captain sign-up', `${who} · ${u.email}`);
+    return json({ ok: true });
   }
   if ((m = path.match(/^\/api\/users\/(\d+)\/restore$/)) && method === 'POST') {
     needStaff();
-    const u = await env.DB.prepare(`SELECT id, team, name, former_at FROM users WHERE id = ? AND role = 'captain'`).bind(Number(m[1])).first() || fail(404, 'That captain no longer exists.');
+    const u = await env.DB.prepare(`SELECT id, team, name, former_at, pending_at FROM users WHERE id = ? AND role = 'captain'`).bind(Number(m[1])).first() || fail(404, 'That captain no longer exists.');
+    if (u.pending_at) fail(409, 'This captain has signed up again: approve the sign-up in the Captains tab instead.');
     if (!u.former_at) return json({ ok: true });
-    const taken = await env.DB.prepare(`SELECT name FROM users WHERE role = 'captain' AND former_at IS NULL AND lower(team) = lower(?) AND id != ?`).bind(u.team || '', u.id).first();
+    const taken = await env.DB.prepare(`SELECT name FROM users WHERE role = 'captain' AND (former_at IS NULL OR pending_at IS NOT NULL) AND lower(team) = lower(?) AND id != ?`).bind(u.team || '', u.id).first();
     if (taken) fail(409, `Another captain${taken.name ? ` (${taken.name})` : ''} now uses the team name ${u.team}. This captain can sign up again with a new team name instead.`);
     await env.DB.batch([
       env.DB.prepare('UPDATE users SET former_at = NULL, active_since = ? WHERE id = ?').bind(Date.now(), u.id),
@@ -2506,7 +2578,7 @@ async function api(request, env, url, ctx = {}) {
       if (target.role !== 'captain' || body.team === undefined) fail(400, 'Nothing to change.');
       const team = text(body.team, 60, 'the team name');
       if (team === target.team) return json({ ok: true });
-      const taken = await env.DB.prepare(`SELECT id FROM users WHERE role = 'captain' AND former_at IS NULL AND lower(team) = lower(?) AND id != ?`).bind(team, target.id).first();
+      const taken = await env.DB.prepare(`SELECT id FROM users WHERE role = 'captain' AND (former_at IS NULL OR pending_at IS NOT NULL) AND lower(team) = lower(?) AND id != ?`).bind(team, target.id).first();
       if (taken) fail(409, `Another captain already has the team name ${team}.`);
       await env.DB.batch([
         env.DB.prepare('UPDATE users SET team = ? WHERE id = ?').bind(team, target.id),
