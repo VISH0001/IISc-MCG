@@ -170,7 +170,7 @@
       $('title').textContent = 'Captain sign-up';
       $('signupNote').innerHTML = r.player
         ? `You're already registered as a player. Check your details below, change anything that's wrong, and add your team's name.`
-        : `Fill in your player details and your team's name. You'll be registered as a player and as your team's captain.`;
+        : `Fill in your player details and your team's name. You'll be registered as a player, and as your team's captain once an admin approves it.`;
       $('playerBox').innerHTML = MCG.playerFields(r.departments, r.player || { email: r.email });
       const em = $('playerBox').querySelector('input[name="email"]');
       em.value = r.email; em.readOnly = true; em.closest('label').insertAdjacentHTML('beforeend', '<span class="hint" style="margin:2px 0 0">This is the email you log in with.</span>');
