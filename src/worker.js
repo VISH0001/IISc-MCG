@@ -654,7 +654,9 @@ async function checkSquad(env, me, b, s, ids) {
   const inSquad = new Set(before.map((p) => p.id));
   const gone = found.filter((p) => p.former_at && !inSquad.has(p.id)).map((p) => p.name);
   if (gone.length) fail(400, `${gone.join(', ')} ${gone.length === 1 ? 'is a former player' : 'are former players'} (no match in 6 months). Register them again with the same email to bring them back.`);
-  if (!isStaff(me)) {
+  // Players being added whose profile needs confirming (picked, or 6 months since the last time), captains included:
+  // nobody can add them, admins neither, until it is confirmed.
+  {
     const unconfirmed = found.filter((p) => !inSquad.has(p.id) && needsVerify(p, b.date)).map((p) => p.name);
     if (unconfirmed.length) fail(400, `${unconfirmed.join(', ')} must confirm ${unconfirmed.length === 1 ? 'their profile' : 'their profiles'} before ${unconfirmed.length === 1 ? 'they can' : 'they can'} be added: search for them in the squad picker and tap their name to update it.`);
   }
