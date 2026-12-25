@@ -157,6 +157,10 @@ const NEW_COLUMNS = [
   ['visit_days', 'visits', 'INTEGER NOT NULL DEFAULT 1'], ['visitor_ids', 'last_at', 'INTEGER'],
   // A captain sign-up waiting for an admin's approval (when it was made). The login works only once approved.
   ['users', 'pending_at', 'INTEGER'],
+  // A Gymkhana membership uploaded by a captain waits for an admin to check the PDF and its end date. Until then the
+  // membership approved before (member_doc, member_until) still counts. member_declined: why the last upload was declined.
+  ['players', 'member_pending_doc', 'INTEGER'], ['players', 'member_pending_until', 'TEXT'], ['players', 'member_pending_at', 'INTEGER'],
+  ['players', 'member_pending_by', 'INTEGER'], ['players', 'member_declined', 'TEXT'],
 ];
 
 // ---------- small helpers ----------
@@ -637,7 +641,7 @@ async function checkSquad(env, me, b, s, ids) {
   if (ids.length > MAX_SQUAD) fail(400, `A squad can have at most ${MAX_SQUAD} players.`);
   const ph = ids.map(() => '?').join(',');
   const [{ results: found }, counts, bans, { results: other }, { results: before }] = await Promise.all([
-    env.DB.prepare(`SELECT id, name, designation, member_doc, member_until, verified_until, verify_asked_at, former_at FROM players WHERE id IN (${ph})`).bind(...ids).all(),
+    env.DB.prepare(`SELECT id, name, designation, member_doc, member_until, member_pending_at, verified_until, verify_asked_at, former_at FROM players WHERE id IN (${ph})`).bind(...ids).all(),
     playedCounts(env, s, b.id),
     playerBans(env, b.date),
     env.DB.prepare(`SELECT sp.player_id FROM squad_players sp JOIN bookings o ON o.id = sp.booking_id WHERE o.date = ? AND o.start_time = ? AND o.id != ?`).bind(b.date, b.start_time, b.id).all(),
@@ -653,6 +657,8 @@ async function checkSquad(env, me, b, s, ids) {
   if (!isStaff(me)) {
     const unconfirmed = found.filter((p) => !inSquad.has(p.id) && needsVerify(p, b.date)).map((p) => p.name);
     if (unconfirmed.length) fail(400, `${unconfirmed.join(', ')} must confirm ${unconfirmed.length === 1 ? 'their profile' : 'their profiles'} before ${unconfirmed.length === 1 ? 'they can' : 'they can'} be added: search for them in the squad picker and tap their name to update it.`);
+    const waiting = found.filter((p) => !memberOk(p, b.date) && p.member_pending_at).map((p) => p.name);
+    if (waiting.length) fail(400, `The Gymkhana membership of ${waiting.join(', ')} is waiting for an admin's approval. ${waiting.length === 1 ? 'They' : 'They'} can be added once it is approved.`);
     const lapsed = found.filter((p) => !memberOk(p, b.date)).map((p) => p.name);
     if (lapsed.length) fail(400, `The Gymkhana membership of ${lapsed.join(', ')} (RA / Postdoc etc.) needs updating before ${lapsed.length === 1 ? 'they can' : 'they can'} play: search for them in the squad picker and tap their name to upload it.`);
   }
@@ -1018,8 +1024,12 @@ function membershipInput(body, required, forDate) {
   return { until, bytes };
 }
 // Saves a membership for a player: the new PDF (replacing any earlier one) and its end date, in one go.
+// Admins' uploads count straight away (and replace one waiting). A captain's upload (or a change of the end date)
+// waits for an admin's approval: admins are emailed. Returns { pending } (true when it waits).
 async function saveMembership(env, playerId, mem, me) {
-  if (!mem.bytes) { await env.DB.prepare('UPDATE players SET member_until = ? WHERE id = ?').bind(mem.until, playerId).run(); return; }
+  if (!isStaff(me)) return savePendingMembership(env, playerId, mem, me);
+  await dropPendingMembership(env, playerId);
+  if (!mem.bytes) { await env.DB.prepare('UPDATE players SET member_until = ?, member_declined = NULL WHERE id = ?').bind(mem.until, playerId).run(); return { pending: false }; }
   const doc = `(SELECT MAX(id) FROM member_docs WHERE player_id = ${Number(playerId)})`;
   const stmts = [env.DB.prepare('INSERT INTO member_docs (player_id, size, uploaded_at, uploaded_by) VALUES (?, ?, ?, ?)').bind(playerId, mem.bytes.length, Date.now(), me ? me.id : null)];
   for (let i = 0, k = 0; i < mem.bytes.length; i += MEMBER_PART, k++) {
@@ -1028,10 +1038,62 @@ async function saveMembership(env, playerId, mem, me) {
   stmts.push(
     env.DB.prepare(`DELETE FROM member_doc_parts WHERE doc_id IN (SELECT id FROM member_docs WHERE player_id = ? AND id != ${doc})`).bind(playerId),
     env.DB.prepare(`DELETE FROM member_docs WHERE player_id = ? AND id != ${doc}`).bind(playerId),
-    env.DB.prepare(`UPDATE players SET member_doc = ${doc}, member_until = ? WHERE id = ?`).bind(mem.until, playerId),
+    env.DB.prepare(`UPDATE players SET member_doc = ${doc}, member_until = ?, member_declined = NULL WHERE id = ?`).bind(mem.until, playerId),
   );
   await env.DB.batch(stmts);
+  return { pending: false };
 }
+// Removes an upload that was waiting (its PDF too, unless it is the approved one).
+async function dropPendingMembership(env, playerId) {
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM member_doc_parts WHERE doc_id IN (SELECT d.id FROM member_docs d JOIN players p ON p.id = d.player_id
+        WHERE p.id = ? AND d.id = p.member_pending_doc AND d.id IS NOT COALESCE(p.member_doc, 0))`).bind(playerId),
+    env.DB.prepare(`DELETE FROM member_docs WHERE player_id = ? AND id = (SELECT member_pending_doc FROM players WHERE id = ?) AND id IS NOT COALESCE((SELECT member_doc FROM players WHERE id = ?), 0)`).bind(playerId, playerId, playerId),
+    env.DB.prepare('UPDATE players SET member_pending_doc = NULL, member_pending_until = NULL, member_pending_at = NULL, member_pending_by = NULL WHERE id = ?').bind(playerId),
+  ]);
+}
+async function savePendingMembership(env, playerId, mem, me) {
+  const p = await env.DB.prepare('SELECT * FROM players WHERE id = ?').bind(playerId).first();
+  const keepDoc = mem.bytes ? null : (p.member_pending_doc || p.member_doc);
+  if (!mem.bytes && !keepDoc) fail(400, 'Please upload the Gymkhana membership (PDF).');
+  if (mem.bytes) await dropPendingMembership(env, playerId);
+  const at = Date.now();
+  if (mem.bytes) {
+    const doc = `(SELECT MAX(id) FROM member_docs WHERE player_id = ${Number(playerId)})`;
+    const stmts = [env.DB.prepare('INSERT INTO member_docs (player_id, size, uploaded_at, uploaded_by) VALUES (?, ?, ?, ?)').bind(playerId, mem.bytes.length, at, me ? me.id : null)];
+    for (let i = 0, k = 0; i < mem.bytes.length; i += MEMBER_PART, k++) {
+      stmts.push(env.DB.prepare(`INSERT INTO member_doc_parts (doc_id, idx, data) VALUES (${doc}, ?, ?)`).bind(k, mem.bytes.slice(i, i + MEMBER_PART).buffer));
+    }
+    stmts.push(env.DB.prepare(`UPDATE players SET member_pending_doc = ${doc}, member_pending_until = ?, member_pending_at = ?, member_pending_by = ?, member_declined = NULL WHERE id = ?`)
+      .bind(mem.until, at, me ? me.id : null, playerId));
+    await env.DB.batch(stmts);
+  } else {
+    await env.DB.prepare('UPDATE players SET member_pending_doc = ?, member_pending_until = ?, member_pending_at = ?, member_pending_by = ?, member_declined = NULL WHERE id = ?')
+      .bind(keepDoc, mem.until, at, me ? me.id : null, playerId).run();
+  }
+  await membershipApprovalEmail(env, p, mem, me);
+  return { pending: true };
+}
+// One email to every admin (not the main admin), and their phones, to check an uploaded membership.
+async function membershipApprovalEmail(env, p, mem, me) {
+  const admins = (await env.DB.prepare(`SELECT id, email FROM users WHERE role = 'admin' AND former_at IS NULL AND email IS NOT NULL AND email != ''`).all()).results;
+  if (!admins.length) return false;
+  const subject = `Approval needed: Gymkhana membership of ${p.name}`;
+  const body = `${me ? whoName(me) : 'A captain'} has uploaded the Gymkhana membership of ${p.name} (${p.department}, RA / Postdoc etc.)${mem.bytes ? '' : ' with a new end date'}.\n\n`
+    + `Membership valid until (as entered): ${nice(mem.until)} ${mem.until.slice(0, 4)}\n\n`
+    + `Please check that the PDF is the Gymkhana membership and that the end date is right, then approve or decline it in the Players tab:\n${await siteOrigin(env)}/dashboard#players\n\n`
+    + `Until it is approved, ${p.name} can be added to squads only if an earlier approved membership is still valid.\n\n— IISc Main Cricket Ground booking site`;
+  let ok = false;
+  if (emailReady(env)) {
+    try { await sendEmail(env, admins.map((a) => a.email), subject, body); ok = true; await noteEmail(env, true); }
+    catch (e) { await noteEmail(env, false, e.message); }
+  }
+  if (ok) for (const a of admins) await queueAlert(env, a.id, { title: subject, body: `Valid until ${nice(mem.until)} (as entered). Tap to check and approve.`, url: '/dashboard#players', tag: `g${p.id}`, noEmail: true });
+  return ok;
+}
+// How a captain sees an RA's membership: waiting for approval, or why the last upload was declined.
+const memberWhy = (p) => p.member_pending_at ? 'Gymkhana membership waiting for an admin\'s approval'
+  : p.member_declined ? `Gymkhana membership upload declined: ${p.member_declined}` : null;
 const memberChange = (p, mem) => [{ field: 'Gymkhana membership', from: p && p.member_until ? `valid until ${nice(p.member_until)}` : '(none)',
   to: `${mem.bytes ? 'new PDF, ' : ''}valid until ${nice(mem.until)}` }];
 // Students and RA / Postdoc etc. confirm their own details by a code sent to their email. Once confirmed, that lasts
@@ -1537,13 +1599,14 @@ async function api(request, env, url, ctx = {}) {
       .bind(me.id, Date.now(), me.id, whoName({ ...me, name }), me.role, me.name ? 'Changed details' : 'Added details', JSON.stringify(changes)));
     try { await env.DB.batch(stmts); }
     catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'Another player already has this mobile number or SR No.'); throw e; }
+    let memberPending = false;
     if (player && player.mem) {
-      await saveMembership(env, player.id, player.mem, me);
-      await playerHistory(env, { ...me, name }, player.id, 'Membership updated', memberChange(player, player.mem)).run();
+      memberPending = (await saveMembership(env, player.id, player.mem, me)).pending;
+      await playerHistory(env, { ...me, name }, player.id, memberPending ? 'Membership uploaded (waiting for approval)' : 'Membership updated', memberChange(player, player.mem)).run();
     }
     const all = [...changes, ...pc.filter((c) => c.field !== 'Name' && c.field !== 'Mobile')];
     if (all.length) await act(env, { ...me, name }, me.name ? 'Updated own details' : 'Added own details', all.map((c) => `${c.field}: ${c.from || '(none)'} → ${c.to}`).join(' · '));
-    return json({ ok: true, user: publicUser({ ...me, name, phone }) });
+    return json({ ok: true, user: publicUser({ ...me, name, phone }), member_pending: memberPending });
   }
 
   if (path === '/api/me/password' && method === 'POST') {
@@ -1971,7 +2034,8 @@ async function api(request, env, url, ctx = {}) {
     const players = results.map((p) => {
       const out = { id: p.id, name: p.name, department: p.department, designation: p.designation || '', email: p.email, phone: p.phone, played: counts[p.id] || 0, ban: bans[p.id] || null };
       // Membership dates are for admins; captains only learn whether it needs updating.
-      if (p.designation === 'ra') Object.assign(out, { member_ok: memberOk(p, booking ? booking.date : now.date), ...(staff ? { member_until: p.member_until || null, member_doc: !!p.member_doc } : {}) });
+      if (p.designation === 'ra') Object.assign(out, { member_ok: memberOk(p, booking ? booking.date : now.date), member_pending: !!p.member_pending_at, member_declined: p.member_declined || null,
+        ...(staff ? { member_until: p.member_until || null, member_doc: !!p.member_doc, member_pending_until: p.member_pending_until || null } : {}) });
       // Whether the player must confirm their profile (a code to their email) before they can be added to a squad.
       // Like membership dates, when a confirmation runs out is for admins only.
       out.needs_verify = needsVerify(p, booking ? booking.date : now.date);
@@ -1983,7 +2047,8 @@ async function api(request, env, url, ctx = {}) {
         else if (out.ban) why = `Banned${out.ban.until ? ` until ${nice(out.ban.until)}` : ''}: ${out.ban.reason}`;
         else if (limitApplies && out.played >= s.player_limit) why = `Already in ${out.played} ${out.played === 1 ? 'match' : 'matches'} this cycle (limit ${s.player_limit})`;
         else if (out.needs_verify) { why = 'Profile needs to be confirmed by the player'; out.fix = 'verify'; }
-        else if (!memberOk(p, booking.date)) { why = p.member_doc ? `Gymkhana membership ended ${nice(p.member_until)}` : 'Gymkhana membership not uploaded'; out.needs_member = true; out.fix = 'member'; }
+        else if (!memberOk(p, booking.date) && p.member_pending_at) why = 'Gymkhana membership waiting for an admin\'s approval';
+        else if (!memberOk(p, booking.date)) { why = p.member_declined ? `Gymkhana membership upload declined: ${p.member_declined}` : p.member_doc ? `Gymkhana membership ended ${nice(p.member_until)}` : 'Gymkhana membership not uploaded'; out.needs_member = true; out.fix = 'member'; }
         out.available = !why; out.why = why; out.in_squad = thisIds.has(p.id);
       }
       return out;
@@ -2029,11 +2094,11 @@ async function api(request, env, url, ctx = {}) {
       }
       throw e;
     }
-    if (mem) await saveMembership(env, id, mem, me);
+    const memberPending = mem ? (await saveMembership(env, id, mem, me)).pending : false;
     const how = coded ? ' (confirmed by the player with the emailed code)' : '';
     await playerHistory(env, me, id, back ? `Brought back: registered again${how}` : `Added${how}`, back ? playerChanges(back, f).concat(mem ? memberChange(back, mem) : []) : []).run();
-    await act(env, me, back ? 'Registered former player again' : 'Registered player', `${f.name} · ${DESIGNATIONS[f.designation]} · ${f.department}${mem ? ` · membership until ${nice(mem.until)}` : ''}${coded ? ' · confirmed by the player' : ''}`);
-    return json({ ok: true, player: { id, name: f.name, department: f.department }, brought_back: !!back });
+    await act(env, me, back ? 'Registered former player again' : 'Registered player', `${f.name} · ${DESIGNATIONS[f.designation]} · ${f.department}${mem ? ` · membership until ${nice(mem.until)}${memberPending ? ' (waiting for approval)' : ''}` : ''}${coded ? ' · confirmed by the player' : ''}`);
+    return json({ ok: true, player: { id, name: f.name, department: f.department }, brought_back: !!back, member_pending: memberPending });
   }
   // Confirming a player's profile (when picked to, or when the last confirmation has run out): the captain or admin
   // checks the details (and may correct them), the player gets a code by email, and the code confirms it for about
@@ -2057,11 +2122,11 @@ async function api(request, env, url, ctx = {}) {
           verified_until = ?, verify_asked_at = NULL WHERE id = ?`)
         .bind(f.name, f.department, f.email, f.phone, f.designation, f.id_type, f.id_number, Date.now(), until, p.id).run();
     } catch (e) { if (/UNIQUE/i.test(String(e))) fail(409, 'Another player already has this email, mobile number or SR No.'); throw e; }
-    if (mem) await saveMembership(env, p.id, mem, me);
+    const memberPending = mem ? (await saveMembership(env, p.id, mem, me)).pending : false;
     const changes = playerChanges(p, f).concat(mem ? memberChange(p, mem) : []);
     await playerHistory(env, me, p.id, coded ? 'Profile confirmed by the player (emailed code)' : 'Profile confirmed by the main admin', changes).run();
     await act(env, me, 'Confirmed player profile', `${f.name} · ${f.department}${changes.length ? ` · changed: ${changes.map((c) => c.field).join(', ')}` : ''}`);
-    return json({ ok: true, player: { id: p.id, name: f.name, department: f.department } });
+    return json({ ok: true, player: { id: p.id, name: f.name, department: f.department }, member_pending: memberPending });
   }
   // --- import many players at once from a sheet (CEO only). check: true only checks and changes nothing. ---
   if (path === '/api/players/import' && method === 'POST') {
@@ -2180,14 +2245,53 @@ async function api(request, env, url, ctx = {}) {
     if (p.designation !== 'ra') fail(400, 'Only RA / Postdoc players need a Gymkhana membership.');
     const body = await readBody(request, 6000000);
     const mem = membershipInput(body, true, isDate(body.for_date) ? body.for_date : '');
-    await saveMembership(env, p.id, mem, me);
-    await playerHistory(env, me, p.id, 'Membership updated', memberChange(p, mem)).run();
-    await act(env, me, 'Updated membership', `${p.name} · valid until ${nice(mem.until)}`);
-    return json({ ok: true, member_until: mem.until });
+    const { pending } = await saveMembership(env, p.id, mem, me);
+    await playerHistory(env, me, p.id, pending ? 'Membership uploaded (waiting for approval)' : 'Membership updated', memberChange(p, mem)).run();
+    await act(env, me, pending ? 'Uploaded membership for approval' : 'Updated membership', `${p.name} · valid until ${nice(mem.until)}`);
+    return json({ ok: true, member_until: mem.until, pending });
+  }
+  // Memberships uploaded by captains, waiting for an admin.
+  if (path === '/api/players/member-approvals' && method === 'GET') {
+    needStaff();
+    const { results } = await env.DB.prepare(`SELECT p.id, p.name, p.department, p.email, p.phone, p.member_until, p.member_doc, p.member_pending_until, p.member_pending_at,
+        CASE WHEN u.role = 'captain' THEN u.name || ' (' || COALESCE(u.team, '') || ')' ELSE COALESCE(NULLIF(u.name, ''), u.email) END AS uploaded_by
+      FROM players p LEFT JOIN users u ON u.id = p.member_pending_by WHERE p.member_pending_at IS NOT NULL ORDER BY p.member_pending_at`).all();
+    return json({ players: results.map((r) => ({ ...r, member_doc: !!r.member_doc })) });
+  }
+  // Approve (with the end date, which the admin may correct) or decline (with a reason) an uploaded membership.
+  if ((m = path.match(/^\/api\/players\/(\d+)\/membership\/(approve|decline)$/)) && method === 'POST') {
+    needStaff();
+    const p = await env.DB.prepare('SELECT * FROM players WHERE id = ?').bind(Number(m[1])).first() || fail(404, 'That player no longer exists.');
+    if (!p.member_pending_at) fail(409, 'This membership has already been decided. Please refresh.');
+    const body = await readBody(request);
+    if (m[2] === 'decline') {
+      const reason = String(body.reason ?? '').trim();
+      if (reason.length < 3) fail(400, 'Please give the reason for declining.');
+      if (reason.length > 300) fail(400, 'Please keep the reason under 300 characters.');
+      await dropPendingMembership(env, p.id);
+      await env.DB.prepare('UPDATE players SET member_declined = ? WHERE id = ?').bind(reason, p.id).run();
+      await playerHistory(env, me, p.id, `Membership upload declined: ${reason}`).run();
+      await act(env, me, 'Declined membership', `${p.name} · ${p.department} · reason: ${reason}`);
+      return json({ ok: true });
+    }
+    const until = isDate(body.until) ? body.until : p.member_pending_until;
+    if (!isDate(until)) fail(400, 'Please enter the date the membership ends.');
+    const r = await env.DB.prepare(`UPDATE players SET member_doc = member_pending_doc, member_until = ?, member_pending_doc = NULL, member_pending_until = NULL,
+        member_pending_at = NULL, member_pending_by = NULL, member_declined = NULL WHERE id = ? AND member_pending_at IS NOT NULL`).bind(until, p.id).run();
+    if (!r.meta.changes) fail(409, 'Someone else has just decided this membership. Please refresh.');
+    await env.DB.batch([  // the approved PDF is kept; earlier ones go
+      env.DB.prepare('DELETE FROM member_doc_parts WHERE doc_id IN (SELECT id FROM member_docs WHERE player_id = ? AND id != ?)').bind(p.id, p.member_pending_doc),
+      env.DB.prepare('DELETE FROM member_docs WHERE player_id = ? AND id != ?').bind(p.id, p.member_pending_doc),
+    ]);
+    await playerHistory(env, me, p.id, 'Membership approved', [{ field: 'Gymkhana membership', from: p.member_until ? `valid until ${nice(p.member_until)}` : '(none)',
+      to: `valid until ${nice(until)}${until !== p.member_pending_until ? ` (entered as ${nice(p.member_pending_until)})` : ''}` }]).run();
+    await act(env, me, 'Approved membership', `${p.name} · ${p.department} · valid until ${nice(until)}`);
+    return json({ ok: true });
   }
   if ((m = path.match(/^\/api\/players\/(\d+)\/membership$/)) && method === 'GET') {
     needStaff();
-    const doc = await env.DB.prepare('SELECT d.id, d.size, p.name FROM players p JOIN member_docs d ON d.id = p.member_doc WHERE p.id = ?').bind(Number(m[1])).first()
+    const col = url.searchParams.get('pending') ? 'member_pending_doc' : 'member_doc';
+    const doc = await env.DB.prepare(`SELECT d.id, d.size, p.name FROM players p JOIN member_docs d ON d.id = p.${col} WHERE p.id = ?`).bind(Number(m[1])).first()
       || fail(404, 'No membership PDF has been uploaded for this player.');
     const { results } = await env.DB.prepare('SELECT data FROM member_doc_parts WHERE doc_id = ? ORDER BY idx').bind(doc.id).all();
     const out = new Uint8Array(doc.size); let at = 0;
@@ -2380,7 +2484,7 @@ async function api(request, env, url, ctx = {}) {
         ORDER BY b.date DESC, b.start_time DESC LIMIT 1`).bind(b.captain_id, b.team, b.date, b.start_time).first();
       if (!prev) continue;
       const [{ results: list }, counts, bans] = await Promise.all([
-        env.DB.prepare(`SELECT p.id, p.name, p.department, p.designation, p.member_doc, p.member_until, p.verified_until, p.verify_asked_at, p.former_at FROM squad_players sp JOIN players p ON p.id = sp.player_id
+        env.DB.prepare(`SELECT p.id, p.name, p.department, p.designation, p.member_doc, p.member_until, p.member_pending_at, p.verified_until, p.verify_asked_at, p.former_at FROM squad_players sp JOIN players p ON p.id = sp.player_id
           WHERE sp.booking_id = ? ORDER BY sp.pos`).bind(prev.id).all(),
         playedCounts(env, s, b.id),
         playerBans(env, b.date),
@@ -2396,6 +2500,7 @@ async function api(request, env, url, ctx = {}) {
           else if (bans[p.id]) why = `banned${bans[p.id].until ? ` until ${nice(bans[p.id].until)}` : ''}`;
           else if (limitApplies && (counts[p.id] || 0) >= s.player_limit) why = `already in ${counts[p.id]} ${counts[p.id] === 1 ? 'match' : 'matches'} this cycle (limit ${s.player_limit})`;
           else if (needsVerify(p, b.date)) why = 'profile needs to be confirmed by the player: search for them and tap their name to update it';
+          else if (!memberOk(p, b.date) && p.member_pending_at) why = 'Gymkhana membership waiting for an admin\'s approval';
           else if (!memberOk(p, b.date)) why = 'Gymkhana membership needs updating: search for them and tap their name to update it';
           return { id: p.id, name: p.name, department: p.department, available: !why, why };
         }),

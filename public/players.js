@@ -22,6 +22,7 @@
   const memberFields = (p = {}, ok = false) => `${p.member_doc && p.member_until ? `<p class="hint" style="margin:0">A membership PDF is saved, valid until <b>${esc(shortDay(p.member_until))}</b>${p.member_until < today() ? ' (ended)' : ''}. Upload a new one when the membership is renewed.</p>`
       : ok ? '<p class="hint" style="margin:0">The saved Gymkhana membership is fine. Upload a new one only if it has been renewed.</p>' : ''}
       <label class="f">Gymkhana membership (PDF)<input name="member_file" type="file" accept="application/pdf,.pdf"></label>
+      <p class="hint" style="margin:-4px 0 0"><b>Gymkhana membership only</b> (do not upload an ID card, appointment letter etc.). An admin checks each membership a captain uploads before it counts.</p>
       <label class="f">Membership valid until<input name="member_until" type="date" min="${today()}" value="${esc(p.member_until && p.member_until >= today() ? p.member_until : '')}"></label>`;
   // The chosen PDF as a data URL, checked first.
   function readPdf(file) {
@@ -104,7 +105,7 @@
     const body = await readMember(form, true);
     if (forDate && body.member_until < forDate) throw new Error(`This membership ends before the match on ${shortDay(forDate)}. Please upload one that is valid on the match day.`);
     const r = await api(`/api/players/${form.dataset.pid}/membership`, { method: 'POST', body: { ...body, ...(forDate ? { for_date: forDate } : {}) } });
-    toast('Membership saved');
+    toast(r.pending ? 'Sent to the admins for approval. The player can play once it is approved.' : 'Membership saved');
     return r;
   }
   async function registerForm(submitLabel = 'Register player') {
@@ -173,8 +174,8 @@
   async function submitRegister(form) {
     const r = await sendCoded(form, '/api/players');
     if (!r) return null;
-    toast(r.brought_back ? `${r.player.name} is back as a player` : `${r.player.name} is registered`);
-    return r.player;
+    toast(r.brought_back ? `${r.player.name} is back as a player` : `${r.player.name} is registered${r.member_pending ? '. Their Gymkhana membership is waiting for an admin\'s approval' : ''}`);
+    return { ...r.player, member_pending: !!r.member_pending };
   }
   // "Update profile": a player asked to confirm their profile (picked at random, or 6 months since the last time).
   // The captain or admin checks the details (captains type the SR No., which they are not shown), the player gets a
@@ -191,8 +192,8 @@
   async function submitVerify(form, forDate) {
     const r = await sendCoded(form, `/api/players/${form.dataset.pid}/verify`, forDate ? { for_date: forDate } : {});
     if (!r) return null;
-    toast(`${r.player.name}'s profile is confirmed`);
-    return r.player;
+    toast(`${r.player.name}'s profile is confirmed${r.member_pending ? '. Their Gymkhana membership is waiting for an admin\'s approval' : ''}`);
+    return { ...r.player, member_pending: !!r.member_pending };
   }
 
   // Name search with suggestions as you type. onPick(player) runs when one is chosen.
@@ -345,19 +346,21 @@
       btn.disabled = true;
       try {
         if (form.dataset.form === 'member') {
-          await submitMember(form, date);
+          const r = await submitMember(form, date);
           const p = { ...updating, needs_member: false, fix: '' }; updating = null;
-          $('[data-reg]').innerHTML = ''; search.clear(); pick(p); return;
+          $('[data-reg]').innerHTML = ''; search.clear(); if (!r.pending) pick(p); return;
         }
         if (form.dataset.form === 'verify') {
           const done = await submitVerify(form, date);
           if (!done) return;
           const p = { ...updating, ...done, needs_member: false, fix: '' }; updating = null;
-          $('[data-reg]').innerHTML = ''; search.clear(); pick(p); return;
+          $('[data-reg]').innerHTML = ''; search.clear();
+          if (!(done.member_pending && p.designation === 'ra' && !p.member_ok)) pick(p);
+          return;
         }
         const p = await submitRegister(form);
         if (!p) return;
-        $('[data-reg]').innerHTML = ''; search.clear(); pick(p);
+        $('[data-reg]').innerHTML = ''; search.clear(); if (!p.member_pending) pick(p);
       }
       catch (x) { toast(x.message, true); }
       finally { if (btn.isConnected) btn.disabled = false; }

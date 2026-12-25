@@ -274,6 +274,7 @@
       body = { name: f.name, phone: f.phone };
     }
     const r = await api('/api/me/profile', { method: 'POST', body });
+    if (r.member_pending) toast('Saved. Your Gymkhana membership is waiting for an admin\'s approval.');
     me = r.user;
     if (myPlayer) myPlayer = (await api('/api/me')).player || myPlayer;
     drawWho();
@@ -340,8 +341,17 @@
   const players = {
     async load() {
       const staff = me.role !== 'captain';
-      const [r, d] = await Promise.all([api('/api/players'), staff ? api('/api/departments') : { departments: [] }]);
+      const [r, d, ma] = await Promise.all([api('/api/players'), staff ? api('/api/departments') : { departments: [] }, staff ? api('/api/players/member-approvals') : { players: [] }]);
       const depts = d.departments;
+      // Memberships captains uploaded, waiting for an admin to check the PDF and the end date.
+      const approvals = ma.players.map((x) => `<li class="item" data-mem="${x.id}"><div class="main"><b>${esc(x.name)}</b> <span class="sub">${esc(x.department)}</span>
+          <span class="sub" style="display:block">Uploaded by ${esc(x.uploaded_by || 'a captain')} ${esc(stamp(x.member_pending_at))} · <a href="/api/players/${x.id}/membership?pending=1" target="_blank" rel="noopener">View the PDF</a></span>
+          ${x.member_doc && x.member_until ? `<span class="sub" style="display:block">Approved membership on file: valid until ${esc(MCG.shortDay(x.member_until))}</span>` : ''}
+          <label class="f" style="margin-top:6px">Valid until (check against the PDF)<input type="date" data-mem-until value="${esc(x.member_pending_until || '')}"></label></div>
+          <div class="acts"><button class="btn small primary" type="button" data-act="mem-approve" data-name="${esc(x.name)}">Approve</button><button class="btn small danger" type="button" data-act="mem-decline">Decline</button></div>
+          <div class="stack-gap" data-mem-decline style="flex:1 1 100%" hidden><label class="f">Reason for declining<input maxlength="300" data-mem-why placeholder="For example: This is an ID card, not the Gymkhana membership."></label>
+            <div class="team-tools"><button class="btn small danger" type="button" data-act="mem-decline-send" data-name="${esc(x.name)}">Decline the upload</button></div></div></li>`).join('');
+      const approveBox = approvals ? `<h2>Gymkhana memberships to approve (${ma.players.length})</h2><p class="hint">Captains uploaded these. Open each PDF, check that it is the Gymkhana membership (not an ID card or appointment letter) and that the end date is right (correct it if needed), then approve or decline.</p><ul class="list">${approvals}</ul>` : '';
       players.list = r.players;
       const L = r.player_limit;
       const cyc = r.cycle.from && r.cycle.to ? ` (${shortDay(r.cycle.from)} to ${shortDay(r.cycle.to)})` : '';
@@ -352,7 +362,7 @@
           </form>
           ${depts.length ? `<ul class="dept-list">${depts.map((d) => `<li>${esc(d.name)} <button class="x" type="button" data-act="dept-del" data-id="${d.id}" data-name="${esc(d.name)}" aria-label="Remove ${esc(d.name)}">✕</button></li>`).join('')}</ul>` : '<p class="notice wait" style="margin:12px 0 0">Add the departments first. Captains cannot register players until there is at least one.</p>'}
         </details>` : '';
-      return `<h2>Players</h2>
+      return `${approveBox}<h2>Players</h2>
         ${staff ? `<p class="hint">Every registered player. Captains build squads from this list. Each player can play ${L} ${L === 1 ? 'match' : 'matches'} in the current booking cycle${esc(cyc)}; a cancelled booking or a player taken out of a squad frees that match up again.</p>` : ''}
         ${deptBox}
         <div class="toolbar">
@@ -376,6 +386,8 @@
           <span class="sub" style="display:block"><a href="mailto:${esc(p.email)}">${esc(p.email)}</a> · <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
           <span class="sub" style="display:block">${esc(MCG.designationName(p) || 'Designation not set')}${staff && p.id_number ? ` · ${p.id_type === 'sr' ? 'SR No.' : 'Membership No.'}: ${esc(p.id_number)}` : ''}</span>
           ${p.designation === 'ra' && (staff || !p.member_ok) ? `<span class="sub" style="display:block">Gymkhana membership: ${p.member_ok ? `valid until ${esc(MCG.shortDay(p.member_until))}` : `<b style="display:inline;font-size:inherit;color:var(--red)">${p.member_doc ? `ended ${esc(MCG.shortDay(p.member_until))}, needs updating` : 'needs updating'}</b>`}${staff && p.member_doc ? ` · <a href="/api/players/${p.id}/membership" target="_blank" rel="noopener">View PDF</a>` : ''}</span>` : ''}
+          ${p.designation === 'ra' && p.member_pending ? `<span class="sub" style="display:block">New membership upload waiting for an admin's approval${staff && p.member_pending_until ? ` (valid until ${esc(MCG.shortDay(p.member_pending_until))}, as entered)` : ''}</span>` : ''}
+          ${p.designation === 'ra' && !p.member_pending && p.member_declined ? `<span class="sub" style="display:block">Last membership upload declined: ${esc(p.member_declined)}</span>` : ''}
           ${p.needs_verify ? `<span class="sub" style="display:block"><b style="display:inline;font-size:inherit;color:var(--red)">Profile needs to be confirmed by the player</b> before they can be added to a squad</span>`
             : staff && (p.designation === 'student' || p.designation === 'ra') ? `<span class="sub" style="display:block">Profile: ${p.verified_until ? `confirmed by the player, until ${esc(MCG.shortDay(p.verified_until))}` : 'not confirmed by the player yet'}</span>` : ''}
           ${staff ? `<span class="sub" style="display:block">Added by ${esc(p.added_by || 'unknown')}${p.added_role ? ` (${esc(ROLE[p.added_role] || p.added_role)})` : ''}${p.created_at ? `, ${esc(stamp(p.created_at))}` : ''}${p.edits ? ` · edited ${p.edits} ${p.edits === 1 ? 'time' : 'times'}` : ''}</span>` : ''}
@@ -442,6 +454,18 @@
           box.dataset.kind = act; box.hidden = false;
           try { box.innerHTML = await MCG.verifyForm(p); } catch (x) { box.innerHTML = `<p class="notice bad">${esc(x.message)}</p>`; }
           return;
+        }
+        const mi = b.closest('[data-mem]');
+        if (mi && act === 'mem-approve') {
+          const until = mi.querySelector('[data-mem-until]').value;
+          if (!until) return toast('Please enter the date the membership ends.', true);
+          return run(b, async () => { await api(`/api/players/${mi.dataset.mem}/membership/approve`, { method: 'POST', body: { until } }); toast(`${b.dataset.name}'s membership is approved`); refresh(); });
+        }
+        if (mi && act === 'mem-decline') { const box = mi.querySelector('[data-mem-decline]'); box.hidden = !box.hidden; if (!box.hidden) box.querySelector('input').focus(); return; }
+        if (mi && act === 'mem-decline-send') {
+          const why = mi.querySelector('[data-mem-why]').value.trim();
+          if (why.length < 3) return toast('Please give the reason for declining.', true);
+          return run(b, async () => { await api(`/api/players/${mi.dataset.mem}/membership/decline`, { method: 'POST', body: { reason: why } }); toast(`Declined ${b.dataset.name}'s membership upload`); refresh(); });
         }
         if (act === 'p-member') {
           const box = item.querySelector('.p-form');
